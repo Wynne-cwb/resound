@@ -21,7 +21,7 @@ public enum MeetingRecorderError: Error, CustomStringConvertible {
 
 /// 会议录音：ScreenCaptureKit 抓系统音频（=会议对方声音）+ 麦克风（=你），停止后重采样到 16k、
 /// 按两轨真实起点对齐补零 → 混音（audio.m4a 播放用）+ **保留对齐后的分轨**（分开转录用，见 dual-track spec）。
-/// macOS 14：系统音频用 SCStream（13+），麦克风用 AVAudioEngine（15 才支持 SCStream 直接抓麦）。
+/// macOS 14：系统音频用 SCStream（13+），麦克风用 AVCaptureSession（见 MicCapture；15 才支持 SCStream 直接抓麦）。
 public final class MeetingRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
 
     /// 停止录音的产物：混音 + 对齐后的两条分轨（16k mono wav 临时文件，入库后由调用方清理）。
@@ -37,15 +37,13 @@ public final class MeetingRecorder: NSObject, SCStreamOutput, SCStreamDelegate, 
     private var sessionStarted = false
     private let audioQueue = DispatchQueue(label: "resound.meeting.sysaudio")
 
-    private let engine = AVAudioEngine()
-    private var micFile: AVAudioFile?
+    private var mic: MicCapture?
 
     private var sysURL: URL!
     private var micURL: URL!
     // 两轨真实起点（mach host clock 秒）：SCStream 先启动、麦克风后启动，起点差要用补零对齐，
     // 否则混音错位 + 分轨转录的时间戳不在同一轴上。
     private var sysStartHost: Double?
-    private var micStartHost: Double?
     /// Live transcript tap (16 kHz mono mix of both tracks), set by `startCapture(livePCM:)`.
     private var liveTap: LiveTap?
 
@@ -77,9 +75,7 @@ public final class MeetingRecorder: NSObject, SCStreamOutput, SCStreamDelegate, 
 
     /// 停止捕获并对齐混音，返回混音 + 分轨（16k 单声道 wav）。
     public func finishCapture(log: (String) -> Void = { print($0) }) async throws -> Capture {
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
-        micFile = nil
+        mic?.stop()
         if let stream { try? await stream.stopCapture() }
         sysInput?.markAsFinished()
         if let writer { await writer.finishWriting() }
@@ -156,27 +152,12 @@ public final class MeetingRecorder: NSObject, SCStreamOutput, SCStreamDelegate, 
         // 捕获意外停止：留给 stop 流程收尾
     }
 
-    // MARK: 麦克风（AVAudioEngine → AVAudioFile）
+    // MARK: 麦克风（MicCapture：AVCaptureSession → 文件，换设备自动重连）
 
     private func startMic(log: (String) -> Void) throws {
-        // ⚠️ 不要在这里开 `setVoiceProcessingEnabled(true)`（AEC/VPIO）——2026-07-02 实测它会把输入格式
-        // 变成怪异大格式（2.5h→11GB）且**麦克风输出纯静音**（两条录音佐证），静默毁掉整场会议录音。
-        // 回声（线上声被麦克风二次收）改由「分轨分别转录」在文本层去重解决（见 TranscriptMerge），不动采集。
-        let input = engine.inputNode
-        let fmt = input.outputFormat(forBus: 0)
-        do {
-            self.micFile = try AVAudioFile(forWriting: micURL, settings: fmt.settings)
-        } catch { throw MeetingRecorderError.startFailed("麦克风文件创建失败：\(error.localizedDescription)") }
-        input.installTap(onBus: 0, bufferSize: 4096, format: fmt) { [weak self] buf, when in
-            guard let self else { return }
-            if self.micStartHost == nil, when.isHostTimeValid {
-                self.micStartHost = AVAudioTime.seconds(forHostTime: when.hostTime)
-            }
-            try? self.micFile?.write(from: buf)   // 原生格式写盘（与验证过能用的老行为一致）；降采样在结束时流式做
-            self.liveTap?.mic(buf)
-        }
-        do { try engine.start() }
-        catch { throw MeetingRecorderError.startFailed("AVAudioEngine 启动失败：\(error.localizedDescription)") }
+        let mic = MicCapture(url: micURL) { [liveTap] buf in liveTap?.mic(buf) }
+        self.mic = mic
+        try mic.start()
         log("  🎙  麦克风捕获已启动")
     }
 
@@ -186,7 +167,7 @@ public final class MeetingRecorder: NSObject, SCStreamOutput, SCStreamDelegate, 
         // 流式混音（见 StreamingMix）——修复旧版把整条 mic（曾达 11GB）读进 [Float] 撑爆内存卡死整机的雷。
         let uid = UUID().uuidString
         let r = try StreamingMix.mixTo16k(mic: micURL, sys: sysURL,
-                                          micStartHost: micStartHost, sysStartHost: sysStartHost,
+                                          micStartHost: mic?.startHost, sysStartHost: sysStartHost,
                                           uid: uid, log: log)
         try? FileManager.default.removeItem(at: micURL)
         try? FileManager.default.removeItem(at: sysURL)

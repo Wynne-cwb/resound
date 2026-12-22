@@ -69,4 +69,60 @@ final class LiveAudioTests: XCTestCase {
         m.pushSystem([0.9])
         XCTAssertEqual(m.pushMic([0.9]), [1])
     }
+
+    private func sine(_ hz: Double, rate: Double, channels: AVAudioChannelCount = 1, seconds: Double) throws -> AVAudioPCMBuffer {
+        let fmt = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: channels, interleaved: false))
+        let n = Int(rate * seconds)
+        let b = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(n)))
+        b.frameLength = AVAudioFrameCount(n)
+        for c in 0..<Int(channels) { for i in 0..<n { b.floatChannelData![c][i] = Float(0.5 * sin(2 * Double.pi * hz * Double(i) / rate)) } }
+        return b
+    }
+
+    /// Headphones put on mid-recording: the mic stops, the other side's words still reach the live transcript.
+    func testSystemAudioGoesOutAloneWhileMicIsSilent() throws {
+        var t = 100.0
+        var out: [Float] = []
+        let tap = LiveTap(now: { t }, sink: { out += $0 })
+        tap.mic(try sine(440, rate: 16000, seconds: 0.1))
+        XCTAssertEqual(out.count, 1600)
+        for _ in 0..<30 { t += 0.1; tap.system(try sine(300, rate: 16000, seconds: 0.1)) }   // 3 s without the mic
+        XCTAssertEqual(out.count, 1600 + 48000, "nothing of the system audio is lost")
+        // The mic is back (another format): it drives the mix again.
+        t += 0.1
+        tap.mic(try sine(440, rate: 48000, seconds: 0.1))
+        let n = out.count
+        t += 0.1
+        tap.system(try sine(300, rate: 16000, seconds: 0.1))
+        XCTAssertEqual(out.count, n, "waits for the mic")
+    }
+
+    /// Device change: other formats are converted to the file's, the time without a mic is silence.
+    func testMicTrackKeepsTimeAcrossDeviceChange() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("mic-track-\(UUID().uuidString).caf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let first = try sine(440, rate: 48000, channels: 2, seconds: 0.1)
+        let track = try MicTrack(url: url, format: first.format)
+        for i in 0..<10 { track.append(first, host: 50 + Double(i) * 0.1) }           // 0–1 s
+        let second = try sine(440, rate: 16000, seconds: 0.1)
+        for i in 0..<10 { track.append(second, host: 54 + Double(i) * 0.1) }          // 4–5 s
+        for i in 0..<10 { track.append(first, host: 56 + Double(i) * 0.1) }           // 6–7 s
+        for i in 0..<10 { track.append(first, host: 57 + Double(i) * 0.1 + (i % 2 == 0 ? 0.02 : 0)) }   // 7–8 s, jitter: no silence
+        track.close()
+        track.append(first, host: 60)
+        XCTAssertEqual(track.startHost, 50)
+
+        let f = try AVAudioFile(forReading: url)
+        XCTAssertEqual(Double(f.length) / 48000, 8, accuracy: 0.02)
+        let b = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length)))
+        try f.read(into: b)
+        func peak(_ a: Double, _ z: Double) -> Float { (Int(a * 48000)..<Int(z * 48000)).map { abs(b.floatChannelData![1][$0]) }.max() ?? 0 }
+        XCTAssertEqual(peak(0.1, 0.9), 0.5, accuracy: 0.05)
+        XCTAssertEqual(peak(1.05, 3.95), 0)
+        XCTAssertEqual(peak(4.1, 4.9), 0.5, accuracy: 0.05)
+        XCTAssertEqual(peak(5.05, 5.95), 0)
+        XCTAssertEqual(peak(6.1, 6.9), 0.5, accuracy: 0.05)
+        let back = (Int(4.1 * 48000)..<Int(4.9 * 48000)).map { b.floatChannelData![0][$0] }
+        XCTAssertEqual(zeroCrossingHz(back, rate: 48000), 440, accuracy: 10)
+    }
 }
