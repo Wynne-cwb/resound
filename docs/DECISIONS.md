@@ -1905,3 +1905,21 @@ Claude design 重做了「侧栏折叠按钮 / Library 文件夹 / Ask 历史」
 **连带**：转写成功后建索引时 aihubmix `qwen3-embedding-8b` 返回 400 `no_available_channel`（服务商临时无通道，客户端已有 5 次退避重试仍失败）；几分钟后恢复，App 重试走「已入库只补索引」路径，不重跑 MOSS。
 **模型版本现状**：HF 权重自 07-08 未变；`from_pretrained` 未锁 revision，每次冷启动跟随 HF main（volume 已有最新 `10304d9`）；镜像里的 GitHub 推理包/transformers 冻结在 07-22 构建时。用户决定**暂不**加版本锁定和定期更新检查。
 **教训**：改了 `moss_modal.py` 不等于线上生效——提交后必须在用户自己的 workspace 重新部署，并用 `modal app history` 核对线上版本。
+
+## 录音时实时转录 + 英文译成中文：从 GuGu 移植（2026-12-22）
+**是什么**：录音时浮窗第二行实时显示最新说的话，可展开成转录列表；可选「英文译成中文」。只供会上参考——不保存、不分说话人，会后完整转写不变。来源是 GuGu（Resound 引擎已并入 GuGu）的三个提交：8e4d31a（实时转录）、2fdede1（模型下载改走普通 HTTP，进度才会动；报错不取进度条残片）、a604349（翻译 + 自适应停顿规则）。
+**沿用 GuGu 的选型与评测结论**（这次没重测）：
+- ASR：`mlx-community/Qwen3-ASR-0.6B-8bit`（mlx-audio 0.6.12），Python 旁路进程，stdin 收 16 kHz int16，stdout 出 JSON 行（draft / line）。每 2 s 重转一次开放窗口出 draft；中英混说时英文词召回约 61%，纯英文（Earnings-21）WER 约 12%。热词 = vault 词表的规范词；上一段文字作 system prompt；`max_tokens` 封顶防复读。
+- **自适应停顿规则**：最近一句以英文为主（英文词 /（英文词 + 汉字/1.5）≥ 0.5）且有声时，尾部静 0.35 s 就提交；否则沿用旧规则（只在 2 s 边界、尾部静 0.5 s 才提交，保中英混说整句）；12 s 强制在最后 3 s 最静处切。
+- 翻译：`mlx-community/HY-MT1.5-1.8B-6bit`（mlx-lm 0.32.2），第二个旁路进程，只翻英文为主（share ≥ 0.5）的句子，不带上一句作上下文（带了会把上一句再翻一遍），流式回传；一句说完约 2 s 内出中文，多占约 1.7 GB 内存。翻译进程死了：待翻的句子标「（翻译中断）」，本场后面不再翻，转录照常。
+- 运行环境：uv 建 Python 3.11 venv，装 mlx-audio + mlx-lm（钉版本），`HF_HOME` 指向自己的缓存，`HF_HUB_DISABLE_XET=1`（Xet 整文件在内存里、最后才落盘，磁盘进度一直 0%）；`ready.json` / `mt-ready.json` 记版本，版本不符即视为未就绪重跑 pip（venv 和模型保留）。
+**Resound 里的落法**（Resound 没有 ResoundServe/JSON-RPC）：
+- 可复用逻辑全进 ResoundCore：`LiveAsrStore`（准备运行环境）、`LiveAudio`（重采样 / 混音 / tap）、`LiveTranscriber`（旁路进程生命周期：检测到会议就预加载、开录接上、停录关 stdin 等最后一句提交和翻译收尾后才发 off、回 idle 杀掉预加载）、`LiveTranscript`（UI 侧的增量合并、浮窗第二行文字），由 App 的 `LiveTranscriptController` 驱动；`RecordingController.phase` 的 didSet 把阶段同步过去。
+- `MeetingRecorder.startCapture(livePCM:)`：可选实时回调，在系统音回调和麦克风 tap 里各加一行把 buffer 交给 `LiveTap`，**写文件那条路一行没改**；不传就和以前一模一样（CLI 照旧）。
+- 数据目录：`~/Library/Application Support/Resound/live-asr/`（venv + 标记 + hotwords.txt）、`.../models/hf/`。开关存 UserDefaults（`resound.toggle.liveTranscript` / `resound.toggle.liveTranslate`），列表展开状态 `resound.live.expanded`。
+**和 GuGu 不一样的地方（决定）**：
+- **先复制已有模型，不重下 2.4 GB**：准备模型前先看 GuGu 的缓存（`~/Library/Application Support/com.wynne.personal-assistant/meetings/models/hf/hub/`）和 `~/.cache/huggingface/hub/`，有完整快照（`refs/main` 指向的版本里有 `config.json` + `*.safetensors`、字节数 ≥ 预期 90%、没有 `.incomplete`）就把 `refs/main` + `snapshots/<rev>/` 复制过来（解开符号链接；同一卷上 APFS 是 clone，不占额外空间），先写临时目录再改名，半截复制不会被当成完整。然后**离线**跑一次 `snapshot_download` 校验，过了就不联网；不过才在线下载。venv 仍是 Resound 自己的。
+- **晚到的旧录音更新直接丢**：上一场的旁路进程还在收尾时就开了下一场，旧场的 line/off 带着旧 `startedAt`，按 GuGu 的合并规则会把新一场的列表清空；控制器只收当前录音的更新。
+- UI 用原生 SwiftUI：浮窗宽 420 pt，尺寸变化时**右上角不动**（停止按钮不跑位）并夹回屏幕内；列表挂在同一个 NSPanel 里药丸下方（GuGu 是另开一个 webview 窗口）。列表「跟随最新」靠内容高度判断：内容变高 = 新字（跟随中就滚到底），内容高度没变但位置变了 = 用户在滚（离底 < 24 pt 又算回到最新）；没用 LazyVStack（懒加载会在滚动时改内容高度，误判成新字）。
+- 设置放在 设置 › 通用 的单独一组；运行环境「失败」只在用户点「重试」时重来，打开开关时只准备「还没准备」的部分（同 GuGu）。
+**验证**：`swift test` 新增 4 个测试类共 42 条（LiveAsrStore 18、LiveAudio 3、LiveTranscriber 16、LiveTranscript 5；其中真机准备 / 真旁路进程端到端两条默认跳过，靠环境变量打开）；GuGu 的 `testPreloadThenRecord…` 用固定 sleep 300 ms 等就绪，机器忙时会偶发失败，改成等 `isReady`。可选端到端：`RESOUND_LIVE_PREPARE_DIR=<临时目录>` 实跑准备——两个模型都从已有缓存复制、离线校验通过，uv 缓存命中时 2 s 就绪；再用这个 venv 跑 `RESOUND_LIVE_ASR_PYTHON/WAV` + `RESOUND_LIVE_MT=1`（`say` 合成的 17 s 英文、句间 0.9 s 停顿）：5 句全对，音频结束到出句 p50 0.27 s，出句到首段中文 p50 0.27 s、到完整中文 p50 0.41 s。`./scripts/bundle-app.sh release` 通过。**没验证**：真实录音（麦克风 + 系统音 tap）和浮窗/列表/设置的实际观感——没启动 GUI。

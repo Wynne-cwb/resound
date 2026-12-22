@@ -25,6 +25,6 @@ public enum ResourceBundle {
 }
 
 extension Bundle {
-    /// ResoundCore 的资源包（TSCharacters.txt / moss_modal.py）。
+    /// ResoundCore 的资源包（TSCharacters.txt / moss_modal.py / live_asr.py / live_mt.py）。
     static let resoundCore: Bundle = ResourceBundle.locate("Resound_ResoundCore") { .module }
 }

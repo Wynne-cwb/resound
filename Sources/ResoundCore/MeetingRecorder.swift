@@ -46,6 +46,8 @@ public final class MeetingRecorder: NSObject, SCStreamOutput, SCStreamDelegate, 
     // 否则混音错位 + 分轨转录的时间戳不在同一轴上。
     private var sysStartHost: Double?
     private var micStartHost: Double?
+    /// Live transcript tap (16 kHz mono mix of both tracks), set by `startCapture(livePCM:)`.
+    private var liveTap: LiveTap?
 
     public override init() { super.init() }
 
@@ -56,7 +58,14 @@ public final class MeetingRecorder: NSObject, SCStreamOutput, SCStreamDelegate, 
     }
 
     /// 开始捕获（麦克风 + 系统音）。GUI 用：配 finishCapture() 由界面控制停止。
-    public func startCapture(log: (String) -> Void = { print($0) }) async throws {
+    /// `livePCM` given (live transcript, 2026-12-22): also hands the mixed audio, as 16 kHz mono Float32
+    /// chunks, to it in real time (from the mic tap thread; keep it cheap). The files are written exactly
+    /// as without it.
+    public func startCapture(livePCM: (@Sendable ([Float]) -> Void)? = nil,
+                             log: (String) -> Void = { print($0) }) async throws {
+        // Set once before the devices start and never cleared (callbacks read it without a lock);
+        // a chunk arriving after the session ended is dropped by the receiver.
+        self.liveTap = livePCM.map { LiveTap(sink: $0) }
         guard await requestMicPermission() else { throw MeetingRecorderError.micPermission }
         let tmp = FileManager.default.temporaryDirectory
         let uid = UUID().uuidString
@@ -140,6 +149,7 @@ public final class MeetingRecorder: NSObject, SCStreamOutput, SCStreamDelegate, 
             sessionStarted = true
         }
         if sysInput.isReadyForMoreMediaData { sysInput.append(sampleBuffer) }
+        liveTap?.system(sampleBuffer)
     }
 
     public func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -163,6 +173,7 @@ public final class MeetingRecorder: NSObject, SCStreamOutput, SCStreamDelegate, 
                 self.micStartHost = AVAudioTime.seconds(forHostTime: when.hostTime)
             }
             try? self.micFile?.write(from: buf)   // 原生格式写盘（与验证过能用的老行为一致）；降采样在结束时流式做
+            self.liveTap?.mic(buf)
         }
         do { try engine.start() }
         catch { throw MeetingRecorderError.startFailed("AVAudioEngine 启动失败：\(error.localizedDescription)") }

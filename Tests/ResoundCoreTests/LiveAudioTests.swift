@@ -1,0 +1,72 @@
+import XCTest
+import AVFoundation
+@testable import ResoundCore
+
+/// Resampling and mixing for the live transcript (synthetic buffers, no audio devices).
+final class LiveAudioTests: XCTestCase {
+    private func zeroCrossingHz(_ x: [Float], rate: Double) -> Double {
+        var n = 0
+        for i in 1..<x.count where (x[i - 1] < 0) != (x[i] < 0) { n += 1 }
+        return Double(n) / 2 / (Double(x.count) / rate)
+    }
+
+    func testResamples48kStereoFloatTo16kMono() throws {
+        let fmt = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 2, interleaved: false))
+        let r = try XCTUnwrap(LiveResampler(inputFormat: fmt))
+        var out: [Float] = []
+        var t = 0
+        for _ in 0..<20 {   // 20 × 4800 frames = 2 s
+            let b = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 4800))
+            b.frameLength = 4800
+            for i in 0..<4800 {
+                let v = Float(0.5 * sin(2 * Double.pi * 440 * Double(t + i) / 48000))
+                b.floatChannelData![0][i] = v
+                b.floatChannelData![1][i] = v
+            }
+            t += 4800
+            out += r.process(b)
+        }
+        // The converter holds back a few hundred frames at most (latency, not loss).
+        XCTAssertEqual(Double(out.count), 32000, accuracy: 400)
+        XCTAssertEqual(zeroCrossingHz(Array(out.dropFirst(1000)), rate: 16000), 440, accuracy: 10)
+        XCTAssertEqual(Double(out.dropFirst(1000).map(abs).max() ?? 0), 0.5, accuracy: 0.05)
+
+        // No drift over many chunks: 200 × 0.1 s in → 20 s out (within the held-back frames).
+        for _ in 0..<180 {
+            let b = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 4800))
+            b.frameLength = 4800
+            out += r.process(b)
+        }
+        XCTAssertEqual(Double(out.count), 320_000, accuracy: 400)
+    }
+
+    func testDownmixesInterleavedInt16() throws {
+        let fmt = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 2, interleaved: true))
+        let r = try XCTUnwrap(LiveResampler(inputFormat: fmt))
+        let b = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 4))
+        b.frameLength = 4
+        let p = b.int16ChannelData![0]
+        for i in 0..<4 { p[2 * i] = 16384; p[2 * i + 1] = 0 }   // left 0.5, right 0
+        XCTAssertEqual(r.process(b), [0.25, 0.25, 0.25, 0.25])
+    }
+
+    func testMixerIsDrivenByMicAndCapsSystemBacklog() {
+        let m = LiveMixer(maxSystemBacklog: 10)
+        m.pushSystem([Float](repeating: 0.1, count: 25))
+        XCTAssertEqual(m.systemBacklog, 10, "older system audio is dropped")
+        let a = m.pushMic([Float](repeating: 0.2, count: 4))
+        XCTAssertEqual(a.count, 4)
+        a.forEach { XCTAssertEqual($0, 0.3, accuracy: 1e-6) }
+        XCTAssertEqual(m.systemBacklog, 6)
+        // Mic chunk longer than the system backlog: the rest is mic only.
+        let b = m.pushMic([Float](repeating: 0.2, count: 8))
+        XCTAssertEqual(b.count, 8)
+        XCTAssertEqual(b[5], 0.3, accuracy: 1e-6)
+        XCTAssertEqual(b[6], 0.2, accuracy: 1e-6)
+        XCTAssertEqual(m.systemBacklog, 0)
+        // No system audio at all → mic as is; the sum is clipped.
+        XCTAssertEqual(m.pushMic([0.5]), [0.5])
+        m.pushSystem([0.9])
+        XCTAssertEqual(m.pushMic([0.9]), [1])
+    }
+}

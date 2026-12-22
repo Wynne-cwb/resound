@@ -48,6 +48,7 @@ struct ResoundApp: App {
                     chat.loadHistory()
                     MeetingPanelController.shared.configure(recorder: recorder, app: app)
                     RecBadgePanelController.shared.configure(recorder: recorder, app: app)
+                    LiveTranscriptController.shared.configure()   // 录音时实时转录：运行环境状态 + 开着就准备
                     recorder.startWatching()
                     Perf.start()   // 性能埋点：卡顿看门狗 + body 重算计数 → resound.log
                 }

@@ -157,6 +157,9 @@ struct SettingsView: View {
             }
             .background(pal.elev, in: RoundedRectangle(cornerRadius: 13, style: .continuous)).stroke(pal.border, corner: 13)
             .padding(.top, 18)
+            LiveTranscriptSettings()
+                .background(pal.elev, in: RoundedRectangle(cornerRadius: 13, style: .continuous)).stroke(pal.border, corner: 13)
+                .padding(.top, 14)
         }
     }
 
@@ -444,13 +447,16 @@ private struct VocabContent: View {
 struct SwitchToggle: View {
     @Binding var on: Bool
     let pal: Palette
+    /// false: greyed out and does not toggle.
+    var enabled = true
     var body: some View {
         ZStack(alignment: on ? .trailing : .leading) {
             Capsule().fill(on ? pal.accent : pal.borderStrong).frame(width: 42, height: 25)
             Circle().fill(.white).frame(width: 21, height: 21).padding(2).shadow(color: .black.opacity(0.3), radius: 1, y: 1)
         }
         .frame(width: 42, height: 25)
-        .onTapGesture { withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { on.toggle() } }
+        .opacity(enabled ? 1 : 0.45)
+        .onTapGesture { guard enabled else { return }; withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { on.toggle() } }
         .hoverCursor()
     }
 }

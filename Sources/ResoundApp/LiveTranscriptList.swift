@@ -1,0 +1,153 @@
+import SwiftUI
+import ResoundCore
+
+/// The live-transcript list under the recording pill (2026-12-22, GuGu's LiveWindow in SwiftUI): a
+/// one-line hint, then rows of `mm:ss` + text, the sentence still being spoken last in a muted colour.
+/// It follows the newest line; scrolling up stops that and shows 「回到最新」. No speaker labels: this is
+/// only for reading along in the meeting, nothing here is saved.
+/// With 「英文译成中文」 on, an English line gets its Chinese on a second line in the secondary colour,
+/// growing as it streams in (「翻译中…」 until it starts); Chinese lines stay as they are.
+struct LiveTranscriptList: View {
+    @ObservedObject var live: LiveTranscriptController
+    let pal: Palette
+
+    /// Closer than this to the bottom counts as 「at the newest line」.
+    private static let followSlack: CGFloat = 24
+    private static let bottomID = "live-bottom"
+
+    @State private var follow = true
+    @State private var viewport: CGFloat = 0
+    @State private var lastContentHeight: CGFloat = -1
+
+    private var draft: LiveDraft? {
+        guard let d = live.transcript.draft, !d.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return d
+    }
+    private var isEmpty: Bool { live.transcript.lines.isEmpty && draft == nil }
+
+    /// What the list says when it has no words to show.
+    private var emptyText: String {
+        switch live.transcript.state {
+        case .failed: return "实时转录中断，录音还在继续"
+        case .loading, .off: return LiveBarRow.loadingText
+        case .listening: return LiveBarRow.waitingText
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text(live.translate ? "实时转录 · 英文译成中文" : "实时转录 · 仅供会上参考")
+                    .font(.system(size: 11.5)).foregroundStyle(pal.text2)
+                Spacer(minLength: 0)
+                if live.transcript.state == .failed && !isEmpty {
+                    Text("已中断").font(.system(size: 11.5)).foregroundStyle(pal.warn)
+                }
+            }
+            .padding(.init(top: 9, leading: 14, bottom: 5, trailing: 14))
+
+            if isEmpty {
+                Text(emptyText)
+                    .font(.system(size: 13)).foregroundStyle(live.transcript.state == .failed ? pal.warn : pal.text2)
+                    .padding(.horizontal, 14).padding(.top, 4)
+                Spacer(minLength: 0)
+            } else {
+                list
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(pal.elev, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(pal.borderStrong, lineWidth: 1))
+        // A new recording starts at the newest line again.
+        .onChange(of: live.transcript.startedAt) { _, _ in follow = true }
+    }
+
+    private var list: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {   // not lazy: lazy rows change the content height while scrolling
+                    ForEach(live.transcript.lines, id: \.seq) { l in
+                        row(time: l.start, text: l.text, muted: false, line: l)
+                    }
+                    if let d = draft {
+                        row(time: d.start, text: d.text, muted: true, line: nil)
+                    }
+                    Color.clear.frame(height: 1).id(Self.bottomID)
+                }
+                .padding(.init(top: 0, leading: 14, bottom: 10, trailing: 14))
+                .background(GeometryReader { g in
+                    Color.clear.preference(key: LiveScrollMetrics.self,
+                                           value: .init(height: g.size.height, minY: g.frame(in: .named("live-scroll")).minY))
+                })
+            }
+            .coordinateSpace(name: "live-scroll")
+            .background(GeometryReader { g in
+                Color.clear
+                    .onAppear { viewport = g.size.height }
+                    .onChange(of: g.size.height) { _, h in viewport = h }
+            })
+            .onPreferenceChange(LiveScrollMetrics.self) { m in
+                if m.height != lastContentHeight {
+                    // New words (or a first layout): stay at the newest line unless I scrolled up.
+                    lastContentHeight = m.height
+                    if follow { DispatchQueue.main.async { proxy.scrollTo(Self.bottomID, anchor: .bottom) } }
+                    return
+                }
+                // Same content, moved: the user scrolled. Back at the end follows again.
+                let below = m.height + m.minY - viewport
+                let atEnd = below < Self.followSlack
+                if atEnd != follow { follow = atEnd }
+            }
+            .onAppear { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+            .overlay(alignment: .bottomTrailing) {
+                if !follow {
+                    Button {
+                        follow = true
+                        proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                            Text("回到最新").font(.system(size: 12, weight: .medium))
+                        }
+                        .foregroundStyle(pal.accent)
+                        .padding(.horizontal, 10).frame(height: 22)
+                        .background(pal.elev, in: Capsule(style: .continuous))
+                        .overlay(Capsule(style: .continuous).strokeBorder(pal.borderStrong, lineWidth: 1))
+                        .shadow(color: .black.opacity(0.12), radius: 4, y: 1)
+                    }
+                    .buttonStyle(.plainHit).hoverCursor()
+                    .padding(.trailing, 12).padding(.bottom, 10)
+                }
+            }
+        }
+    }
+
+    /// `mm:ss` + the text; under an English line (translation on) its Chinese or 「翻译中…」.
+    private func row(time: Double, text: String, muted: Bool, line: LiveLine?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(LiveTranscript.clock(time))
+                .font(.system(size: 11.5)).monospacedDigit().foregroundStyle(pal.text2)
+                .frame(width: 40, alignment: .leading)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(text).font(.system(size: 13)).foregroundStyle(muted ? pal.text2 : pal.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let l = line, l.translate == true {
+                    let zh = l.zh?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    Text(zh.isEmpty ? "翻译中…" : zh)
+                        .font(.system(size: 13)).foregroundStyle(zh.isEmpty ? pal.text3 : pal.text2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// Height of the list content and its top edge in the scroll view (negative once scrolled down).
+private struct LiveScrollMetrics: PreferenceKey, Equatable {
+    var height: CGFloat = 0
+    var minY: CGFloat = 0
+    static let defaultValue = LiveScrollMetrics()
+    static func reduce(value: inout LiveScrollMetrics, nextValue: () -> LiveScrollMetrics) { value = nextValue() }
+}

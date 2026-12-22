@@ -48,7 +48,8 @@ let package = Package(
                 .product(name: "MCP", package: "swift-sdk"),
                 .product(name: "Logging", package: "swift-log"),
             ],
-            resources: [.copy("Resources/TSCharacters.txt"), .copy("Resources/moss_modal.py")],
+            resources: [.copy("Resources/TSCharacters.txt"), .copy("Resources/moss_modal.py"),
+                        .copy("Resources/live_asr.py"), .copy("Resources/live_mt.py")],   // live transcript sidecars
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .executableTarget(

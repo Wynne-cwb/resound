@@ -16,7 +16,11 @@ final class RecordingController: ObservableObject {
         var isMeetingDetected: Bool { if case .meetingDetected = self { return true }; return false }
     }
 
-    @Published var phase: Phase = .idle
+    @Published var phase: Phase = .idle {
+        // The live transcript follows the phase: preload at meetingDetected, start at recording,
+        // end at finishing / idle (it is a no-op while 「录音时实时转录」 is off).
+        didSet { if phase != oldValue { LiveTranscriptController.shared.recorderChanged(phase, startedAt: recStart) } }
+    }
     @Published var watching = false
     @Published var recSeconds = 0
     @Published var meetingTitle: String? // 检测到的会议名（取自 Chrome 标签标题），用作录音标题
@@ -120,10 +124,12 @@ final class RecordingController: ObservableObject {
         let rec = MeetingRecorder()
         recorder = rec
         recordingFromMeeting = fromMeeting
-        phase = .recording
         recSeconds = 0
-        recStart = Date()
+        recStart = Date()   // before the phase: the live transcript keys the recording by it
+        phase = .recording
         startRecTimer()
+        // The live transcript's audio tap (nil when it is off or its runtime is not ready).
+        let livePCM = LiveTranscriptController.shared.sink()
         // Manual recording during a Meet: look the room up once so the calendar link can still be exact.
         if meetCode == nil {
             Task.detached(priority: .utility) {
@@ -133,7 +139,7 @@ final class RecordingController: ObservableObject {
         }
         Task {
             do {
-                try await rec.startCapture { _ in }
+                try await rec.startCapture(livePCM: livePCM) { _ in }
             } catch {
                 await MainActor.run {
                     self.phase = .idle

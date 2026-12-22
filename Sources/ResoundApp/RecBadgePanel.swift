@@ -1,10 +1,14 @@
 import SwiftUI
 import AppKit
 import Combine
+import ResoundCore
 
 /// 录音浮窗：录音期间在屏幕上常驻的一颗可拖动小药丸——脉冲红点 + 计时 + 停止按钮。
 /// 与 MeetingPanel 同构：独立浮动 NSPanel，跨 Space/全屏可见，主窗口最小化/关闭(App 仍在菜单栏后台)也照常显示。
 /// 受「设置 › 通用 › 录音浮窗」开关控制；可拖到屏幕任意位置，位置自动记忆。
+/// 实时转录（2026-12-22）：「录音时实时转录」开着时药丸变宽（420pt），第二行显示最新的话（一行，头部截断，
+/// 正在说的那句颜色更浅）或「实时转录准备中…」/「正在听…」/「实时转录中断」；停止钮旁的箭头展开/收起药丸
+/// 下方的转录列表（LiveTranscriptList）。尺寸变化时保持右上角不动。关掉时药丸与原来完全一样。
 @MainActor
 final class RecBadgePanelController {
     static let shared = RecBadgePanelController()
@@ -38,6 +42,14 @@ final class RecBadgePanelController {
         app.$isDark.dropFirst()
             .sink { [weak self] _ in if self?.panel?.isVisible == true { self?.rebuildContent() } }
             .store(in: &cancellables)
+        // Live transcript: the second row appears/disappears and the list expands/collapses → refit the panel.
+        let live = LiveTranscriptController.shared
+        live.$barRow.map { $0 != nil }.removeDuplicates().combineLatest(live.$expanded.removeDuplicates())
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                // After SwiftUI has laid out the new content.
+                DispatchQueue.main.async { self?.fitToContent() }
+            }.store(in: &cancellables)
         // Display plugged/unplugged/rearranged: pull the badge back if it ended up off-screen.
         NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
             .receive(on: RunLoop.main)
@@ -63,6 +75,7 @@ final class RecBadgePanelController {
             if !panel.setFrameUsingName(Self.frameKey) { placeDefault(panel) }
             panel.setFrameAutosaveName(Self.frameKey)   // 之后拖动自动记忆
         }
+        fitToContent()                   // 记忆的 frame 带着旧尺寸（实时转录开/关、列表展开与否不同）
         ensureOnScreen()
         panel.orderFrontRegardless()
     }
@@ -93,16 +106,32 @@ final class RecBadgePanelController {
 
     private func rebuildContent() {
         guard let panel, let recorder, let app else { return }
-        let card = RecBadgeCard(rec: recorder, pal: .make(dark: app.isDark),
+        let card = RecBadgeCard(rec: recorder, live: LiveTranscriptController.shared, pal: .make(dark: app.isDark),
                                 onStop: { [weak recorder] in recorder?.stopAndIngest() },
                                 onDrag: { [weak self] in self?.drag($0) },
                                 onDragEnd: { [weak self] in self?.panel?.saveFrame(usingName: Self.frameKey) })
             .fixedSize()
             .padding(14)   // 透明留白：给药丸阴影留出空间，不被 panel 边缘裁切
         let host = NSHostingView(rootView: card)
-        host.layoutSubtreeIfNeeded()
-        panel.setContentSize(host.fittingSize)
         panel.contentView = host
+        fitToContent()
+    }
+
+    /// Sizes the panel to its content, keeping the top-right corner where it is (the stop button stays
+    /// put when the pill widens or the list opens below it), then keeps it inside its screen.
+    private func fitToContent() {
+        guard let panel, let host = panel.contentView else { return }
+        host.layoutSubtreeIfNeeded()
+        let size = host.fittingSize
+        let old = panel.frame
+        guard size.width > 0, size.height > 0, size != old.size else { return }
+        var f = NSRect(x: old.maxX - size.width, y: old.maxY - size.height, width: size.width, height: size.height)
+        if let screen = NSScreen.screens.first(where: { $0.frame.intersects(old) }) ?? FloatingPanelPlacement.targetScreen() {
+            let vf = screen.visibleFrame
+            f.origin.x = min(max(f.minX, vf.minX), vf.maxX - f.width)
+            f.origin.y = min(max(f.minY, vf.minY), vf.maxY - f.height)
+        }
+        panel.setFrame(f, display: true)
     }
 
     /// Moves the panel by (current − grab point) in window coordinates. The window's own movement shifts the
@@ -122,28 +151,61 @@ final class RecBadgePanelController {
 }
 
 /// 录音浮窗药丸：脉冲红点 + 实时计时 + 停止方钮。计时靠 @ObservedObject 自动刷新，浮窗本身不重建。
+/// 实时转录开着时：变宽 + 第二行最新的话 + 展开箭头；展开时下方挂转录列表。
 struct RecBadgeCard: View {
     @ObservedObject var rec: RecordingController
+    @ObservedObject var live: LiveTranscriptController
     let pal: Palette
     let onStop: () -> Void
     let onDrag: (DragGesture.Value) -> Void
     let onDragEnd: () -> Void
     @State private var pulse = false
 
+    static let liveWidth: CGFloat = 420
+
     var body: some View {
-        HStack(spacing: 9) {
-            Circle().fill(pal.rec).frame(width: 9, height: 9)
-                .opacity(pulse ? 0.3 : 1).scaleEffect(pulse ? 0.8 : 1)
-            Text(mmss(Double(rec.recSeconds)))
-                .font(.system(size: 13, weight: .semibold)).monospacedDigit()
-                .foregroundStyle(pal.text)
-            Button(action: onStop) {
-                RoundedRectangle(cornerRadius: 2, style: .continuous).fill(.white)
-                    .frame(width: 8, height: 8)
-                    .frame(width: 24, height: 24)
-                    .background(pal.rec, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        if let row = live.barRow {
+            VStack(alignment: .trailing, spacing: 6) {
+                livePill(row)
+                if live.expanded {
+                    LiveTranscriptList(live: live, pal: pal).frame(width: Self.liveWidth, height: 240)
+                }
             }
-            .buttonStyle(.plainHit).hoverCursor().help("停止录音")
+        } else {
+            pill
+        }
+    }
+
+    private var dot: some View {
+        Circle().fill(pal.rec).frame(width: 9, height: 9)
+            .opacity(pulse ? 0.3 : 1).scaleEffect(pulse ? 0.8 : 1)
+            .onAppear {
+                withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { pulse = true }
+            }
+    }
+
+    private var clock: some View {
+        Text(mmss(Double(rec.recSeconds)))
+            .font(.system(size: 13, weight: .semibold)).monospacedDigit()
+            .foregroundStyle(pal.text)
+    }
+
+    private var stopButton: some View {
+        Button(action: onStop) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous).fill(.white)
+                .frame(width: 8, height: 8)
+                .frame(width: 24, height: 24)
+                .background(pal.rec, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plainHit).hoverCursor().help("停止录音")
+    }
+
+    /// The pill without the live transcript (exactly as before).
+    private var pill: some View {
+        HStack(spacing: 9) {
+            dot
+            clock
+            stopButton
         }
         .padding(.init(top: 6, leading: 13, bottom: 6, trailing: 7))
         .background(pal.elev, in: Capsule(style: .continuous))
@@ -153,8 +215,49 @@ struct RecBadgeCard: View {
         .gesture(DragGesture(minimumDistance: 2)
             .onChanged(onDrag)
             .onEnded { _ in onDragEnd() })
-        .onAppear {
-            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { pulse = true }
+    }
+
+    /// Two rows: dot + clock + chevron + stop, then the newest words.
+    private func livePill(_ row: LiveBarRow) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 9) {
+                dot
+                clock
+                Spacer(minLength: 8)
+                Button { live.expanded.toggle() } label: {
+                    Image(systemName: live.expanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(pal.text2)
+                        .frame(width: 24, height: 24)
+                        .background(pal.inset, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plainHit).hoverCursor().help(live.expanded ? "收起实时转录" : "展开实时转录")
+                stopButton
+            }
+            liveText(row)
+                .font(.system(size: 12.5))
+                .lineLimit(1).truncationMode(.head)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, 6)
+        }
+        .padding(.init(top: 6, leading: 13, bottom: 8, trailing: 7))
+        .frame(width: Self.liveWidth)
+        .background(pal.elev, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(pal.borderStrong, lineWidth: 1))
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .gesture(DragGesture(minimumDistance: 2)
+            .onChanged(onDrag)
+            .onEnded { _ in onDragEnd() })
+    }
+
+    /// Settled words in the text colour, the sentence still being spoken lighter (it may still change).
+    private func liveText(_ row: LiveBarRow) -> Text {
+        switch row {
+        case .loading: return Text(LiveBarRow.loadingText).foregroundColor(pal.text2)
+        case .waiting: return Text(LiveBarRow.waitingText).foregroundColor(pal.text2)
+        case .failed: return Text(LiveBarRow.failedText).foregroundColor(pal.warn)
+        case .words(let text, let draft):
+            let sep = text.isEmpty || draft.isEmpty ? "" : " "
+            return Text(text).foregroundColor(pal.text) + Text(sep + draft).foregroundColor(pal.text3)
         }
     }
 }

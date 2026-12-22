@@ -1,6 +1,7 @@
 # 当前状态 (STATE)
 
 > "现在的快照"。过时就改。细节/历史查 [DECISIONS.md](DECISIONS.md)。
+> 最近更新：2026-12-22（**录音时实时转录 + 英文译成中文（从 GuGu 移植）**：分支 `feat/live-transcript`，编译 + 单测 + release 打包通过，**未 commit**（等用户发话）。**待用户**：①设置 › 通用 打开「录音时实时转录」（需 uv）看准备进度——会先复制 GuGu / `~/.cache` 里已有的模型 ②开一场真实录音验收浮窗第二行、展开列表、翻译 ③确认后 commit / 合 main。见 DECISIONS 2026-12-22）
 > 最近更新：2026-11-12（**MOSS 线上部署落后修复**：用户 Modal 停在 07-22 只要 L4 → 排队超时；已重部署 v6（L4+A10G），失败会议已转写成功并补索引。见 DECISIONS 2026-11-12）
 > 最近更新：2026-11-09（**修 Meet 检测静默失效 / 中途误停录（第二个 Chrome 实例）**：同 bundle id 的另一个 Chrome 抢走 AppleScript 寻址 → 改 ScriptingBridge 按 pid 查所有实例。已编译+单测+双实例实测，**已重打包替换 `Resound/build/Resound.app`（18:25，旧包留在 `Resound.app.prev`）**；**未 commit**。**待用户**：下一场真实 Meet 验收弹窗；确认 commit。见 DECISIONS 2026-11-09）
 > 最近更新：2026-11-05（**修录音浮窗拖不动**：改用 SwiftUI 拖动手势，见 DECISIONS 2026-11-05；待用户确认真实拖动）
@@ -72,6 +73,8 @@ CLI 全链路 + macOS App 已通且用户实测过（问答 / Meet 弹窗 / 录�
 - **⚠️ 待办：重建后先短录测试 mic**；有空重启电脑清掉陈旧 swap。
 
 ## 🎯 当前焦点 / 下一步
+
+- **🆕 录音时实时转录 + 英文译成中文（2026-12-22，分支 `feat/live-transcript`，未 commit）**：本地 Qwen3-ASR（+ 可选 HY-MT1.5 翻译）旁路进程，录音浮窗第二行显示最新的话、可展开列表；不保存，会后转写不变。ResoundCore：`LiveAsrStore` / `LiveAudio` / `LiveTranscriber` / `LiveTranscript`；App：`LiveTranscriptController` / `LiveTranscriptList` / `LiveTranscriptSettings`，`MeetingRecorder.startCapture(livePCM:)`。已验：单测、真旁路进程端到端（合成英文 5 句全对、中文流式）、准备流程从已有缓存复制模型。**没验**：真实录音的音频 tap、浮窗/列表/设置的实际观感（没开 GUI）。下一步：用户实测 → commit。详见 [DECISIONS](DECISIONS.md) 2026-12-22。
 
 - **🆕 Google Meet 云端摄取 + 管线上云（2026-09-29，方向已定，Phase 0 未开始）**：会议都在 Meet → 不做 Meet 插件（Add-on 拿不到音频/字幕），转录改用 **Meet 原生转录**（音频不出 Google，天然满足「只传文本不传语音」），云端经 **Conference Records API** 会后拉文本（30 天窗口），管线复用 ResoundCore 后半段（纯 Swift+SQLite，Linux 可跑），做**团队多用户**（各自知识库）+ Web/Slack 入口；Mac App 保留双轨并行。**下一步 = Phase 0**：①Meet 里确认 Activities → Transcripts 存在（Workspace 版本一票否决点）②挑一场中英混杂真实会，原生转录 + Mac App 照常录，四维 A/B（术语错听/说话人归属/时间戳粒度/繁简）③脚本验通 `transcripts.entries` 拉取。详见 [spec](../superpowers/specs/2026-09-29-meet-cloud-ingest-design.md)。
 

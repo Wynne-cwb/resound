@@ -57,6 +57,21 @@ final class SettingsModel: ObservableObject {
         }
     }
 
+    /// 录音时实时转录（本地模型，只在会上看，不保存）。键与 LiveTranscriptController.enabledKey 一致。
+    @Published var liveTranscript: Bool {
+        didSet {
+            setBool(oldValue, liveTranscript, LiveTranscriptController.enabledKey)
+            LiveTranscriptController.shared.settingsChanged()   // 开 → 准备运行环境；关 → 结束正在跑的实时转录
+        }
+    }
+    /// 实时转录里英文为主的句子下面加一行中文（只在 liveTranscript 开时生效）。键与 LiveTranscriptController.translateKey 一致。
+    @Published var liveTranslate: Bool {
+        didSet {
+            setBool(oldValue, liveTranslate, LiveTranscriptController.translateKey)
+            LiveTranscriptController.shared.settingsChanged()   // 开 → 准备翻译模型
+        }
+    }
+
     /// 会议录音入库后自动关联系统日历里的日程。键与 LibraryModel.calendarLinkKey 一致。
     @Published var calendarLink: Bool { didSet { setBool(oldValue, calendarLink, LibraryModel.calendarLinkKey) } }
     /// 历史回填进行中（按钮转圈、防重复点）。
@@ -75,6 +90,8 @@ final class SettingsModel: ObservableObject {
         autoStopRec = d.object(forKey: "resound.toggle.autostop") as? Bool ?? false     // 默认关：结束时弹窗确认，不静默停
         recBadge = d.object(forKey: RecBadgePanelController.recBadgeKey) as? Bool ?? true   // 默认开
         calendarLink = d.object(forKey: LibraryModel.calendarLinkKey) as? Bool ?? true   // 默认开
+        liveTranscript = d.bool(forKey: LiveTranscriptController.enabledKey)   // 默认关：要先装运行环境、下载模型
+        liveTranslate = d.bool(forKey: LiveTranscriptController.translateKey)  // 默认关
     }
 
     private func setBool(_ old: Bool, _ new: Bool, _ key: String) { UserDefaults.standard.set(new, forKey: key) }
