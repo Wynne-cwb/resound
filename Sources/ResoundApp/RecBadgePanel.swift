@@ -6,9 +6,9 @@ import ResoundCore
 /// 录音浮窗：录音期间在屏幕上常驻的一颗可拖动小药丸——脉冲红点 + 计时 + 停止按钮。
 /// 与 MeetingPanel 同构：独立浮动 NSPanel，跨 Space/全屏可见，主窗口最小化/关闭(App 仍在菜单栏后台)也照常显示。
 /// 受「设置 › 通用 › 录音浮窗」开关控制；可拖到屏幕任意位置，位置自动记忆。
-/// 实时转录（2026-12-22）：「录音时实时转录」开着时药丸变宽（420pt），第二行显示最新的话（一行，头部截断，
+/// 实时转录（2026-12-22）：「录音时实时转录」开着时药丸变宽（默认 420pt），第二行显示最新的话（一行，头部截断，
 /// 正在说的那句颜色更浅）或「实时转录准备中…」/「正在听…」/「实时转录中断」；停止钮旁的箭头展开/收起药丸
-/// 下方的转录列表（LiveTranscriptList）。尺寸变化时保持右上角不动。关掉时药丸与原来完全一样。
+/// 下方的转录列表（LiveTranscriptList）；展开时拖左边、下边或左下角改大小（RecBadgeSize，自动记忆）。尺寸变化时保持右上角不动。关掉时药丸与原来完全一样。
 @MainActor
 final class RecBadgePanelController {
     static let shared = RecBadgePanelController()
@@ -24,6 +24,9 @@ final class RecBadgePanelController {
     private var cancellables = Set<AnyCancellable>()
     private var configured = false
     private var positioned = false
+    private let size = RecBadgeSize()
+    /// Where a resize began: the mouse (screen coordinates) and the size then.
+    private var resizeStart: (mouse: NSPoint, size: CGSize)?
     private static let frameKey = "resound.recBadge.frame.v2"
 
     /// App 启动后调用一次（idempotent）；订阅活在单例里，不随窗口销毁。
@@ -75,6 +78,7 @@ final class RecBadgePanelController {
             if !panel.setFrameUsingName(Self.frameKey) { placeDefault(panel) }
             panel.setFrameAutosaveName(Self.frameKey)   // 之后拖动自动记忆
         }
+        limitSizeToScreen()
         fitToContent()                   // 记忆的 frame 带着旧尺寸（实时转录开/关、列表展开与否不同）
         ensureOnScreen()
         panel.orderFrontRegardless()
@@ -84,6 +88,8 @@ final class RecBadgePanelController {
 
     /// The remembered frame may belong to a display that is no longer connected; re-place it if so.
     private func ensureOnScreen() {
+        limitSizeToScreen()
+        fitToContent()
         guard let panel, !FloatingPanelPlacement.isOnScreen(panel.frame) else { return }
         placeDefault(panel)
     }
@@ -109,10 +115,21 @@ final class RecBadgePanelController {
         let card = RecBadgeCard(rec: recorder, live: LiveTranscriptController.shared, pal: .make(dark: app.isDark),
                                 onStop: { [weak recorder] in recorder?.stopAndIngest() },
                                 onDrag: { [weak self] in self?.drag($0) },
-                                onDragEnd: { [weak self] in self?.panel?.saveFrame(usingName: Self.frameKey) })
+                                onDragEnd: { [weak self] in self?.panel?.saveFrame(usingName: Self.frameKey) },
+                                size: size,
+                                onResize: { [weak self] in self?.resize($0) },
+                                onResizeEnd: { [weak self] in self?.endResize() })
             .fixedSize()
             .padding(14)   // 透明留白：给药丸阴影留出空间，不被 panel 边缘裁切
         let host = NSHostingView(rootView: card)
+        // The content must not resize the window by itself: AppKit would grow it to the right, off the
+        // screen, before fitToContent keeps the top-right corner. Below the priority at which a window
+        // holds its size (500), above the one of `fittingSize` (50).
+        host.sizingOptions = [.intrinsicContentSize]
+        for axis in [NSLayoutConstraint.Orientation.horizontal, .vertical] {
+            host.setContentHuggingPriority(.init(100), for: axis)
+            host.setContentCompressionResistancePriority(.init(100), for: axis)
+        }
         panel.contentView = host
         fitToContent()
     }
@@ -144,6 +161,32 @@ final class RecBadgePanelController {
         panel.setFrameOrigin(o)
     }
 
+    /// Follows the mouse with the dragged edge; the top-right corner stays. Measured in screen
+    /// coordinates: the window itself changes under the cursor, so view coordinates would jump.
+    private func resize(_ edge: RecBadgeSize.Edge, mouse: NSPoint = NSEvent.mouseLocation) {
+        guard let panel else { return }
+        let start = resizeStart ?? (mouse, size.value)
+        resizeStart = start
+        let room = panel.screen.map { vf in
+            CGSize(width: panel.frame.maxX - vf.visibleFrame.minX, height: panel.frame.maxY - vf.visibleFrame.minY)
+        }
+        size.value = RecBadgeSize.resized(start.size, edge: edge, dx: mouse.x - start.mouse.x, dy: mouse.y - start.mouse.y,
+                                          max: room.map(RecBadgeSize.fitting))
+        fitToContent()
+    }
+
+    private func endResize() {
+        resizeStart = nil
+        size.save()
+        panel?.saveFrame(usingName: Self.frameKey)
+    }
+
+    /// The remembered size may come from a larger display. Not saved: it is back on the larger one.
+    private func limitSizeToScreen() {
+        guard let panel, let screen = panel.screen ?? FloatingPanelPlacement.targetScreen() else { return }
+        size.value = RecBadgeSize.clamp(size.saved, max: RecBadgeSize.fitting(screen.visibleFrame.size))
+    }
+
     /// 无记忆位置（或记忆位置已不在任何屏上）时贴鼠标所在屏右上角（含 14pt 透明留白即视觉边距；visibleFrame 已排除菜单栏）。
     private func placeDefault(_ panel: NSPanel) {
         FloatingPanelPlacement.placeTopRight(panel)
@@ -159,30 +202,25 @@ struct RecBadgeCard: View {
     let onStop: () -> Void
     let onDrag: (DragGesture.Value) -> Void
     let onDragEnd: () -> Void
-    @State private var pulse = false
-
-    static let liveWidth: CGFloat = 420
+    @ObservedObject var size: RecBadgeSize
+    let onResize: (RecBadgeSize.Edge) -> Void
+    let onResizeEnd: () -> Void
 
     var body: some View {
         if let row = live.barRow {
             VStack(alignment: .trailing, spacing: 6) {
                 livePill(row)
                 if live.expanded {
-                    LiveTranscriptList(live: live, pal: pal).frame(width: Self.liveWidth, height: 240)
+                    LiveTranscriptList(live: live, pal: pal).frame(width: size.value.width, height: size.value.height)
                 }
             }
+            .overlay { if live.expanded { ResizeEdges(pal: pal, onResize: onResize, onEnd: onResizeEnd) } }
         } else {
             pill
         }
     }
 
-    private var dot: some View {
-        Circle().fill(pal.rec).frame(width: 9, height: 9)
-            .opacity(pulse ? 0.3 : 1).scaleEffect(pulse ? 0.8 : 1)
-            .onAppear {
-                withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { pulse = true }
-            }
-    }
+    private var dot: some View { PulsingDot(color: pal.rec) }
 
     private var clock: some View {
         Text(mmss(Double(rec.recSeconds)))
@@ -240,7 +278,7 @@ struct RecBadgeCard: View {
                 .padding(.trailing, 6)
         }
         .padding(.init(top: 6, leading: 13, bottom: 8, trailing: 7))
-        .frame(width: Self.liveWidth)
+        .frame(width: size.value.width)
         .background(pal.elev, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(pal.borderStrong, lineWidth: 1))
         .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -259,5 +297,120 @@ struct RecBadgeCard: View {
             let sep = text.isEmpty || draft.isEmpty ? "" : " "
             return Text(text).foregroundColor(pal.text) + Text(sep + draft).foregroundColor(pal.text3)
         }
+    }
+}
+
+/// The blinking red dot. The endless animation is scoped to its opacity and scale: started with
+/// `withAnimation`, it also caught the panel's resize when both fell into the same update (first recording
+/// after launch), and the pill and list kept swaying between the old and the new position (2026-12-22).
+/// Its own state, so the dot also blinks when the live row appears later and brings a new dot.
+private struct PulsingDot: View {
+    let color: Color
+    @State private var pulse = false
+
+    var body: some View {
+        Circle().fill(color).frame(width: 9, height: 9)
+            .animation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
+                $0.opacity(pulse ? 0.3 : 1).scaleEffect(pulse ? 0.8 : 1)
+            }
+            .onAppear { pulse = true }
+    }
+}
+
+/// Width of the live pill and list, and height of the list. Set by dragging the edges, remembered
+/// across recordings.
+final class RecBadgeSize: ObservableObject {
+    enum Edge { case left, bottom, corner }
+
+    static let standard = CGSize(width: 420, height: 240)
+    static let minimum = CGSize(width: 320, height: 120)
+    static let maximum = CGSize(width: 1000, height: 1000)
+    private static let widthKey = "resound.recBadge.liveWidth", heightKey = "resound.recBadge.listHeight"
+
+    @Published var value: CGSize
+    private(set) var saved: CGSize
+
+    init() {
+        let d = UserDefaults.standard
+        let w = d.double(forKey: Self.widthKey), h = d.double(forKey: Self.heightKey)
+        saved = Self.clamp(CGSize(width: w > 0 ? w : Self.standard.width, height: h > 0 ? h : Self.standard.height))
+        value = saved
+    }
+
+    func save() {
+        saved = value
+        UserDefaults.standard.set(Double(value.width), forKey: Self.widthKey)
+        UserDefaults.standard.set(Double(value.height), forKey: Self.heightKey)
+    }
+
+    static func clamp(_ s: CGSize, max m: CGSize? = nil) -> CGSize {
+        let m = m ?? maximum
+        return CGSize(width: Swift.max(minimum.width, min(s.width, m.width, maximum.width)).rounded(),
+                      height: Swift.max(minimum.height, min(s.height, m.height, maximum.height)).rounded())
+    }
+
+    /// The largest size for a panel of this size: without its transparent margin (14 on each side) and,
+    /// above the list, the pill (about 60) and the gap (6).
+    static func fitting(_ panel: CGSize) -> CGSize {
+        CGSize(width: panel.width - 28, height: panel.height - 28 - 66)
+    }
+
+    /// `dx`, `dy`: mouse movement in screen coordinates (y grows upward). Left and down make it larger.
+    static func resized(_ s: CGSize, edge: Edge, dx: CGFloat, dy: CGFloat, max m: CGSize?) -> CGSize {
+        clamp(CGSize(width: edge == .bottom ? s.width : s.width - dx,
+                     height: edge == .left ? s.height : s.height - dy), max: m)
+    }
+}
+
+/// Strips along the left and bottom edge and the bottom-left corner (with a small grip) that resize the
+/// overlay. Inside the card: clicks on the transparent margin around it go to the window behind.
+private struct ResizeEdges: View {
+    let pal: Palette
+    let onResize: (RecBadgeSize.Edge) -> Void
+    let onEnd: () -> Void
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            ResizeHandle(edge: .left, onResize: onResize, onEnd: onEnd).frame(width: 7).frame(maxHeight: .infinity)
+            ResizeHandle(edge: .bottom, onResize: onResize, onEnd: onEnd).frame(height: 7).frame(maxWidth: .infinity)
+            ResizeHandle(edge: .corner, onResize: onResize, onEnd: onEnd).frame(width: 18, height: 18)
+                .overlay {
+                    Path { p in
+                        p.move(to: CGPoint(x: 5, y: 6)); p.addLine(to: CGPoint(x: 12, y: 13))
+                        p.move(to: CGPoint(x: 5, y: 10)); p.addLine(to: CGPoint(x: 8, y: 13))
+                    }
+                    .stroke(pal.text3, style: StrokeStyle(lineWidth: 1.2, lineCap: .round))
+                    .allowsHitTesting(false)
+                }
+                .help("拖动调整大小")
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+    }
+}
+
+private struct ResizeHandle: View {
+    let edge: RecBadgeSize.Edge
+    let onResize: (RecBadgeSize.Edge) -> Void
+    let onEnd: () -> Void
+    @State private var hovering = false
+
+    private var cursor: NSCursor {
+        if #available(macOS 15, *) {
+            return .frameResize(position: edge == .left ? .left : edge == .bottom ? .bottom : .bottomLeft, directions: .all)
+        }
+        return edge == .left ? .resizeLeftRight : edge == .bottom ? .resizeUpDown : .crosshair
+    }
+
+    var body: some View {
+        Color.clear.contentShape(Rectangle())
+            .onHover { h in
+                guard h != hovering else { return }
+                hovering = h
+                if h { cursor.push() } else { NSCursor.pop() }
+            }
+            .onDisappear { if hovering { hovering = false; NSCursor.pop() } }
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { _ in onResize(edge) }
+                .onEnded { _ in onEnd() })
     }
 }
