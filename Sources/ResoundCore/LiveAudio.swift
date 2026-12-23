@@ -5,9 +5,10 @@ import CoreMedia
 /// Real-time 16 kHz mono audio for the live transcript, taken from the capture callbacks next to the
 /// file writing (which stays as it is). Both tracks are resampled to 16 kHz mono and mixed, driven by
 /// the microphone: every mic chunk takes the same number of buffered system samples (zeros when there
-/// are none). System backlog beyond ~1 s is dropped so the two never drift apart.
+/// are none). System backlog beyond ~1 s is dropped so the two never drift apart. While the microphone
+/// delivers nothing (device change, no microphone), the system audio goes out on its own.
 
-/// Streaming resampler: any PCM format → 16 kHz mono Float32. Channels are averaged by hand (like
+/// Streaming resampler: any PCM format → mono Float32 at 16 kHz (or `outputRate`). Channels are averaged by hand (like
 /// `StreamResampler16k`: AVAudioConverter outputs silence for discrete multichannel layouts), the
 /// converter only changes the rate and keeps its state across chunks.
 public final class LiveResampler {
@@ -17,13 +18,13 @@ public final class LiveResampler {
     private let outFormat: AVAudioFormat
     private let converter: AVAudioConverter?
 
-    public init?(inputFormat: AVAudioFormat) {
+    public init?(inputFormat: AVAudioFormat, outputRate: Double = LiveResampler.rate) {
         guard inputFormat.sampleRate > 0,
               let mono = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: inputFormat.sampleRate, channels: 1, interleaved: false),
-              let out = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Self.rate, channels: 1, interleaved: false)
+              let out = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: outputRate, channels: 1, interleaved: false)
         else { return nil }
         inFormat = inputFormat; monoFormat = mono; outFormat = out
-        if inputFormat.sampleRate == Self.rate { converter = nil }
+        if inputFormat.sampleRate == outputRate { converter = nil }
         else {
             guard let c = AVAudioConverter(from: mono, to: out) else { return nil }
             converter = c
@@ -33,7 +34,7 @@ public final class LiveResampler {
     /// The format this resampler was made for (a format change needs a new one).
     public var format: AVAudioFormat { inFormat }
 
-    /// Resamples one chunk; returns the 16 kHz mono samples it produced (may be a few fewer or more
+    /// Resamples one chunk; returns the mono samples it produced (may be a few fewer or more
     /// than the exact ratio: the converter keeps some frames for the next chunk).
     public func process(_ buffer: AVAudioPCMBuffer) -> [Float] {
         let frames = Int(buffer.frameLength)
@@ -41,7 +42,7 @@ public final class LiveResampler {
         guard let converter else {
             return Array(UnsafeBufferPointer(start: mono.floatChannelData![0], count: frames))
         }
-        let cap = AVAudioFrameCount(Double(frames) * Self.rate / inFormat.sampleRate + 64)
+        let cap = AVAudioFrameCount(Double(frames) * outFormat.sampleRate / inFormat.sampleRate + 64)
         guard let out = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: cap) else { return [] }
         var given = false
         var err: NSError?
@@ -87,17 +88,41 @@ public final class LiveResampler {
         return out
     }
 
-    /// Copies a ScreenCaptureKit audio sample buffer into an AVAudioPCMBuffer (its own format).
+    /// Copies a capture sample buffer (system audio or microphone) into an AVAudioPCMBuffer: its own format,
+    /// or Float32 at the same rate and channels when `downmix` cannot read that one (e.g. 24-bit).
     public static func pcmBuffer(from sb: CMSampleBuffer) -> AVAudioPCMBuffer? {
         guard let desc = CMSampleBufferGetFormatDescription(sb),
-              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc) else { return nil }
-        var streamDesc = asbd.pointee
-        guard let fmt = AVAudioFormat(streamDescription: &streamDesc) else { return nil }
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc),
+              let fmt = pcmFormat(asbd.pointee) else { return nil }
         let frames = CMSampleBufferGetNumSamples(sb)
         guard frames > 0, let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(frames)) else { return nil }
         buf.frameLength = AVAudioFrameCount(frames)
         let st = CMSampleBufferCopyPCMDataIntoAudioBufferList(sb, at: 0, frameCount: Int32(frames), into: buf.mutableAudioBufferList)
-        return st == noErr ? buf : nil
+        guard st == noErr else { return nil }
+        switch fmt.commonFormat {
+        case .pcmFormatFloat32, .pcmFormatInt16, .pcmFormatInt32: return buf
+        default: return float32(buf)
+        }
+    }
+
+    /// AVAudioFormat needs a channel layout above 2 channels (audio interfaces, microphone arrays) and is
+    /// nil without one, which would drop every buffer. The channels are averaged anyway: discrete is enough.
+    private static func pcmFormat(_ asbd: AudioStreamBasicDescription) -> AVAudioFormat? {
+        var d = asbd
+        guard d.mChannelsPerFrame > 2 else { return AVAudioFormat(streamDescription: &d) }
+        guard let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | d.mChannelsPerFrame) else { return nil }
+        return AVAudioFormat(streamDescription: &d, channelLayout: layout)
+    }
+
+    /// Same rate and channels, only the sample type changes.
+    private static func float32(_ b: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        let f = b.format
+        let out = f.channelLayout.map { AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: f.sampleRate, interleaved: false, channelLayout: $0) }
+            ?? AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: f.sampleRate, channels: f.channelCount, interleaved: false)
+        guard let out, let conv = AVAudioConverter(from: f, to: out),
+              let buf = AVAudioPCMBuffer(pcmFormat: out, frameCapacity: b.frameLength),
+              (try? conv.convert(to: buf, from: b)) != nil else { return nil }
+        return buf
     }
 }
 
@@ -131,22 +156,37 @@ public final class LiveMixer: @unchecked Sendable {
         return out
     }
 
+    /// Takes all buffered system samples (the microphone is not delivering).
+    public func takeSystem() -> [Float] {
+        lock.lock(); defer { lock.unlock() }
+        defer { system.removeAll(keepingCapacity: true) }
+        return system
+    }
+
     public var systemBacklog: Int { lock.lock(); defer { lock.unlock() }; return system.count }
 }
 
 /// What `MeetingRecorder` calls from its capture callbacks: resamples both tracks, mixes them and
-/// hands 16 kHz mono chunks to `sink`. Keep `sink` cheap (it runs on the mic tap thread).
+/// hands 16 kHz mono chunks to `sink`. Keep `sink` cheap and thread-safe (it runs on the mic tap thread,
+/// or on the system audio queue while the microphone delivers nothing).
 final class LiveTap: @unchecked Sendable {
     private let sink: @Sendable ([Float]) -> Void
     private let mixer = LiveMixer()
     private let lock = NSLock()
     private var micResampler: LiveResampler?
     private var sysResampler: LiveResampler?
+    /// Without a mic chunk for this long the system audio no longer waits for it (below the mixer's backlog).
+    static let micStall = 0.8
+    private let now: () -> Double
+    private var lastMic: Double
 
-    init(sink: @escaping @Sendable ([Float]) -> Void) { self.sink = sink }
+    init(now: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime }, sink: @escaping @Sendable ([Float]) -> Void) {
+        self.now = now; self.sink = sink; lastMic = now()
+    }
 
     func mic(_ buffer: AVAudioPCMBuffer) {
         let r: LiveResampler? = lock.withLock {
+            lastMic = now()
             if micResampler == nil || micResampler?.format != buffer.format { micResampler = LiveResampler(inputFormat: buffer.format) }
             return micResampler
         }
@@ -156,12 +196,18 @@ final class LiveTap: @unchecked Sendable {
     }
 
     func system(_ sb: CMSampleBuffer) {
-        guard let buf = LiveResampler.pcmBuffer(from: sb) else { return }
+        if let buf = LiveResampler.pcmBuffer(from: sb) { system(buf) }
+    }
+
+    func system(_ buf: AVAudioPCMBuffer) {
         let r: LiveResampler? = lock.withLock {
             if sysResampler == nil || sysResampler?.format != buf.format { sysResampler = LiveResampler(inputFormat: buf.format) }
             return sysResampler
         }
         guard let r else { return }
         mixer.pushSystem(r.process(buf))
+        guard lock.withLock({ now() - lastMic > Self.micStall }) else { return }
+        let alone = mixer.takeSystem()
+        if !alone.isEmpty { sink(alone) }
     }
 }

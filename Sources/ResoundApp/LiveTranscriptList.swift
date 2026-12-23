@@ -16,8 +16,7 @@ struct LiveTranscriptList: View {
     private static let bottomID = "live-bottom"
 
     @State private var follow = true
-    @State private var viewport: CGFloat = 0
-    @State private var lastContentHeight: CGFloat = -1
+    @State private var last = LiveScrollMetrics(height: -1, minY: 0, viewport: 0)
 
     private var draft: LiveDraft? {
         guard let d = live.transcript.draft, !d.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
@@ -64,6 +63,7 @@ struct LiveTranscriptList: View {
 
     private var list: some View {
         ScrollViewReader { proxy in
+            GeometryReader { outer in
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {   // not lazy: lazy rows change the content height while scrolling
                     ForEach(live.transcript.lines, id: \.seq) { l in
@@ -75,29 +75,17 @@ struct LiveTranscriptList: View {
                     Color.clear.frame(height: 1).id(Self.bottomID)
                 }
                 .padding(.init(top: 0, leading: 14, bottom: 10, trailing: 14))
+                // Read here, not through a PreferenceKey: a preference set inside the ScrollView reached
+                // .onPreferenceChange outside it only once (macOS 27), so the list never followed.
                 .background(GeometryReader { g in
-                    Color.clear.preference(key: LiveScrollMetrics.self,
-                                           value: .init(height: g.size.height, minY: g.frame(in: .named("live-scroll")).minY))
+                    let m = LiveScrollMetrics(height: g.size.height, minY: g.frame(in: .named("live-scroll")).minY,
+                                              viewport: outer.size.height)
+                    Color.clear
+                        .onAppear { metricsChanged(m, proxy) }
+                        .onChange(of: m) { _, m in metricsChanged(m, proxy) }
                 })
             }
             .coordinateSpace(name: "live-scroll")
-            .background(GeometryReader { g in
-                Color.clear
-                    .onAppear { viewport = g.size.height }
-                    .onChange(of: g.size.height) { _, h in viewport = h }
-            })
-            .onPreferenceChange(LiveScrollMetrics.self) { m in
-                if m.height != lastContentHeight {
-                    // New words (or a first layout): stay at the newest line unless I scrolled up.
-                    lastContentHeight = m.height
-                    if follow { DispatchQueue.main.async { proxy.scrollTo(Self.bottomID, anchor: .bottom) } }
-                    return
-                }
-                // Same content, moved: the user scrolled. Back at the end follows again.
-                let below = m.height + m.minY - viewport
-                let atEnd = below < Self.followSlack
-                if atEnd != follow { follow = atEnd }
-            }
             .onAppear { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
             .overlay(alignment: .bottomTrailing) {
                 if !follow {
@@ -119,7 +107,21 @@ struct LiveTranscriptList: View {
                     .padding(.trailing, 12).padding(.bottom, 10)
                 }
             }
+            }
         }
+    }
+
+    private func metricsChanged(_ m: LiveScrollMetrics, _ proxy: ScrollViewProxy) {
+        defer { last = m }
+        let atEnd = m.height + m.minY - m.viewport < Self.followSlack
+        if m.height != last.height || m.viewport != last.viewport {
+            // New words, a resize (or a first layout): stay at the newest line unless I scrolled up.
+            if m.height == last.height && atEnd { follow = true }
+            if follow { DispatchQueue.main.async { proxy.scrollTo(Self.bottomID, anchor: .bottom) } }
+            return
+        }
+        // Same content, moved: the user scrolled. Back at the end follows again.
+        if atEnd != follow { follow = atEnd }
     }
 
     /// `mm:ss` + the text; under an English line (translation on) its Chinese or 「翻译中…」.
@@ -144,10 +146,10 @@ struct LiveTranscriptList: View {
     }
 }
 
-/// Height of the list content and its top edge in the scroll view (negative once scrolled down).
-private struct LiveScrollMetrics: PreferenceKey, Equatable {
-    var height: CGFloat = 0
-    var minY: CGFloat = 0
-    static let defaultValue = LiveScrollMetrics()
-    static func reduce(value: inout LiveScrollMetrics, nextValue: () -> LiveScrollMetrics) { value = nextValue() }
+/// Height of the list content, its top edge in the scroll view (negative once scrolled down) and the
+/// visible height.
+private struct LiveScrollMetrics: Equatable {
+    var height: CGFloat
+    var minY: CGFloat
+    var viewport: CGFloat
 }

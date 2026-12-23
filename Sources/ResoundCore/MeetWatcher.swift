@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import CoreAudio
 import ScriptingBridge
+import CObjCSafe
 
 /// 系统默认浏览器（会议检测的目标）。团队成员不都用 Chrome，检测跟着默认浏览器走。
 /// Chromium 系（Chrome/Edge/Brave/Vivaldi/Arc）与 Safari 的 AppleScript 方言略有差异；
@@ -80,25 +81,32 @@ public final class MeetWatcher: @unchecked Sendable {
         where !instance.isTerminated {
             guard let app = SBApplication(processIdentifier: instance.processIdentifier) else { continue }
             app.timeout = 300   // ticks (1/60s) = 5s; a hung instance must not stall the poll loop
-            // Guard every KVC hop with responds(to:): a key missing from the browser's scripting
-            // dictionary raises an ObjC exception that Swift cannot catch (would crash the app).
-            guard app.responds(to: NSSelectorFromString("windows")),
-                  let windows = app.value(forKey: "windows") as? SBElementArray else { continue }
-            for case let window as SBObject in windows {
-                guard window.responds(to: NSSelectorFromString("tabs")),
-                      let tabs = window.value(forKey: "tabs") as? SBElementArray,
-                      let first = tabs.firstObject as? SBObject,
-                      first.responds(to: NSSelectorFromString("URL")),
-                      first.responds(to: NSSelectorFromString(titleKey)) else { continue }
-                // Bulk getters: one Apple event per property per window instead of one per tab.
-                // URL/title can be missing value (about:blank etc.) → NSNull → empty string.
-                let urls = (tabs.value(forKey: "URL") as? [Any]) ?? []
-                let titles = (tabs.value(forKey: titleKey) as? [Any]) ?? []
-                for (i, u) in urls.enumerated() {
-                    let title = i < titles.count ? (titles[i] as? String ?? "") : ""
-                    out.append((u as? String ?? "", title))
+            // ScriptingBridge raises ObjC exceptions that Swift cannot catch, and they abort the app.
+            // responds(to:) below covers keys missing from the scripting dictionary, but not the
+            // browser changing mid-read: enumerating `windows` throws NSRangeException when a window
+            // or tab closes between the count and the fetch (crashed a meeting recording, 2026-12-18).
+            // Read each instance inside RSCatchObjCException; on an exception, skip it for this poll.
+            var found: [(url: String, title: String)] = []
+            let exception = RSCatchObjCException {
+                guard app.responds(to: NSSelectorFromString("windows")),
+                      let windows = app.value(forKey: "windows") as? SBElementArray else { return }
+                for case let window as SBObject in windows {
+                    guard window.responds(to: NSSelectorFromString("tabs")),
+                          let tabs = window.value(forKey: "tabs") as? SBElementArray,
+                          let first = tabs.firstObject as? SBObject,
+                          first.responds(to: NSSelectorFromString("URL")),
+                          first.responds(to: NSSelectorFromString(titleKey)) else { continue }
+                    // Bulk getters: one Apple event per property per window instead of one per tab.
+                    // URL/title can be missing value (about:blank etc.) → NSNull → empty string.
+                    let urls = (tabs.value(forKey: "URL") as? [Any]) ?? []
+                    let titles = (tabs.value(forKey: titleKey) as? [Any]) ?? []
+                    for (i, u) in urls.enumerated() {
+                        let title = i < titles.count ? (titles[i] as? String ?? "") : ""
+                        found.append((u as? String ?? "", title))
+                    }
                 }
             }
+            if exception == nil { out += found }
         }
         return out
     }

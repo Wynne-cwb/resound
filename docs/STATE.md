@@ -1,6 +1,7 @@
 # 当前状态 (STATE)
 
 > "现在的快照"。过时就改。细节/历史查 [DECISIONS.md](DECISIONS.md)。
+> 最近更新：2026-12-22（分支 `fix/live-transcript-autoscroll`，**PR 5 已 review 并合并**：① 展开列表自动滚动；② 麦克风改用 AVCaptureSession，录音中换耳机自动接上；③ 浮窗底板不再来回晃；④ 实时转录浮窗可拖动改大小；另含更早的闪退修复 `CObjCSafe`。用户真机试过，反馈没问题。review 时另修了多声道 / 24-bit 麦克风录不进去、麦克风晚 5 s 以上出声时两轨错位（真设备未验证）。**下一步**：重打包后录一场 1 小时以上的会验收新的麦克风采集。**暂停录音**：用户决定先不做。细节见 DECISIONS 2026-12-22）
 > 最近更新：2026-12-22（**录音时实时转录 + 英文译成中文（从 GuGu 移植）**：分支 `feat/live-transcript`，编译 + 单测 + release 打包通过，**未 commit**（等用户发话）。**待用户**：①设置 › 通用 打开「录音时实时转录」（需 uv）看准备进度——会先复制 GuGu / `~/.cache` 里已有的模型 ②开一场真实录音验收浮窗第二行、展开列表、翻译 ③确认后 commit / 合 main。见 DECISIONS 2026-12-22）
 > 最近更新：2026-11-12（**MOSS 线上部署落后修复**：用户 Modal 停在 07-22 只要 L4 → 排队超时；已重部署 v6（L4+A10G），失败会议已转写成功并补索引。见 DECISIONS 2026-11-12）
 > 最近更新：2026-11-09（**修 Meet 检测静默失效 / 中途误停录（第二个 Chrome 实例）**：同 bundle id 的另一个 Chrome 抢走 AppleScript 寻址 → 改 ScriptingBridge 按 pid 查所有实例。已编译+单测+双实例实测，**已重打包替换 `Resound/build/Resound.app`（18:25，旧包留在 `Resound.app.prev`）**；**未 commit**。**待用户**：下一场真实 Meet 验收弹窗；确认 commit。见 DECISIONS 2026-11-09）

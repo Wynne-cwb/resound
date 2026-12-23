@@ -39,11 +39,14 @@ let package = Package(
                 .linkedFramework("Foundation"),
             ]
         ),
+        // Catches Objective-C exceptions (Swift cannot), e.g. from ScriptingBridge in MeetWatcher.
+        .target(name: "CObjCSafe"),
         .target(
             name: "ResoundCore",
             dependencies: [
                 "CSQLiteVec",
                 "CSherpaOnnx",
+                "CObjCSafe",
                 .product(name: "FluidAudio", package: "FluidAudio"),
                 .product(name: "MCP", package: "swift-sdk"),
                 .product(name: "Logging", package: "swift-log"),
