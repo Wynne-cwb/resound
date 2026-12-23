@@ -404,52 +404,89 @@ final class LockedDate: @unchecked Sendable {
 
 /// Whether the Mac has memory to spare for the translation model (2026-12-23). The two live models take
 /// about 2.8 GB; on a Mac that is already short of it, macOS starts swapping and everything freezes.
+/// kern.memorystatus_level is not used: it said 31 % free (4.9 GB) with 9.6 GB swapped out.
 public enum LiveMemory {
     /// Both models are started together: 2.8 GB, and some room for the meeting itself.
     static let neededToStart: UInt64 = 3_584 << 20
     /// Running with less than this available: give the model's memory back.
-    static let neededToRun: UInt64 = 1_000 << 20
+    static let neededToRun: UInt64 = 1 << 30
+    /// Running and swapping this much per second: the Mac is about to freeze (an estimate).
+    static let heavySwapping: Double = 100 * 1_048_576
 
-    /// `pressure`: kern.memorystatus_vm_pressure_level (1 normal, 2 warning, 4 critical).
-    /// Starting: `available` (see below) must hold both models, and a warning is enough to wait; the user
-    /// can still turn translation on. `freePercent` (kern.memorystatus_level) is too generous here: it said
-    /// 31 % (4.9 GB) on a 16 GB Mac with 9.6 GB swapped out, and 7.5 GB when 2.6 GB were available (2026-12-23).
-    /// Running: only when it gets serious; a warning alone is common on a busy 16 GB Mac.
-    static func isTight(starting: Bool, pressure: Int, freePercent: Int, total: UInt64, available: UInt64) -> Bool {
-        if starting { return pressure > 1 || available < neededToStart }
-        return pressure >= 4 || total / 100 * UInt64(max(0, freePercent)) < neededToRun
+    /// What one look at the system gives.
+    struct Reading: Sendable {
+        /// kern.memorystatus_vm_pressure_level: 1 normal, 2 warning, 4 critical.
+        var pressure: Int
+        /// Bytes that can be used without compressing or swapping: free, purgeable and file cache.
+        var available: UInt64
+        /// Bytes read from and written to swap since the Mac started.
+        var swapped: UInt64
+        /// Seconds, monotonic.
+        var at: TimeInterval
     }
 
-    /// Bytes that can be used without compressing or swapping: free, purgeable and file cache.
-    public static func available() -> UInt64? {
+    /// Starting: both models must fit, and a warning is enough to wait; the user can still turn
+    /// translation on.
+    static func isTight(starting r: Reading) -> Bool { r.pressure > 1 || r.available < neededToStart }
+
+    /// Running: give the model's memory back when the system calls it critical, when little is really
+    /// available, or when it keeps swapping. A warning alone does not count, nor do 2 GB available or one
+    /// burst of swapping: a 16 GB M3 showed all three with both models running well (2026-12-23), so the
+    /// caller waits for two checks in a row.
+    static func isTight(running r: Reading, swapPerSecond: Double) -> Bool {
+        r.pressure >= 4 || r.available < neededToRun || (r.pressure > 1 && swapPerSecond >= heavySwapping)
+    }
+
+    /// Bytes per second swapped between two readings (0 when they are too far apart to tell).
+    static func swapPerSecond(_ a: Reading?, _ b: Reading) -> Double {
+        guard let a, b.at > a.at, b.at - a.at <= 30, b.swapped >= a.swapped else { return 0 }
+        return Double(b.swapped - a.swapped) / (b.at - a.at)
+    }
+
+    /// Now, on this Mac (nil when the system does not say).
+    static func read() -> Reading? {
         var s = vm_statistics64()
         var n = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.size / MemoryLayout<integer_t>.size)
         let host = mach_host_self()
         defer { mach_port_deallocate(mach_task_self_, host) }
-        let r = withUnsafeMutablePointer(to: &s) { p in
+        let ok = withUnsafeMutablePointer(to: &s) { p in
             p.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { host_statistics64(host, HOST_VM_INFO64, $0, &n) }
         }
-        guard r == KERN_SUCCESS else { return nil }
-        return (UInt64(s.free_count) + UInt64(s.purgeable_count) + UInt64(s.external_page_count)) * UInt64(getpagesize())
+        guard ok == KERN_SUCCESS, let pressure = sysctl("kern.memorystatus_vm_pressure_level") else { return nil }
+        let page = UInt64(getpagesize())
+        return Reading(pressure: pressure,
+                       available: (UInt64(s.free_count) + UInt64(s.purgeable_count) + UInt64(s.external_page_count)) * page,
+                       swapped: (s.swapins + s.swapouts) * page, at: ProcessInfo.processInfo.systemUptime)
     }
 
     /// For the log, to tune the limits: 「3.4 GB available, pressure 1」.
     public static var summary: String {
-        String(format: "%.1f GB available, pressure %d", Double(available() ?? 0) / 1_073_741_824,
-               sysctl("kern.memorystatus_vm_pressure_level") ?? 0)
-    }
-
-    /// Now, on this Mac (false when the system does not say).
-    public static func isTight(starting: Bool) -> Bool {
-        guard let p = sysctl("kern.memorystatus_vm_pressure_level"), let f = sysctl("kern.memorystatus_level"),
-              let a = available() else { return false }
-        return isTight(starting: starting, pressure: p, freePercent: f, total: ProcessInfo.processInfo.physicalMemory, available: a)
+        guard let r = read() else { return "memory unknown" }
+        return String(format: "%.1f GB available, pressure %d", Double(r.available) / 1_073_741_824, r.pressure)
     }
 
     private static func sysctl(_ name: String) -> Int? {
         var v: Int32 = 0
         var size = MemoryLayout<Int32>.size
         return sysctlbyname(name, &v, &size, nil, 0) == 0 ? Int(v) : nil
+    }
+}
+
+/// Asks `LiveMemory` about this Mac; keeps the last reading, to see how much is swapped in between.
+public final class LiveMemoryCheck: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last: LiveMemory.Reading?
+
+    public init() {}
+
+    /// False when the system does not say.
+    public func isTight(starting: Bool) -> Bool {
+        guard let now = LiveMemory.read() else { return false }
+        lock.lock(); let swap = LiveMemory.swapPerSecond(last, now); last = now; lock.unlock()
+        if starting { return LiveMemory.isTight(starting: now) }
+        let tight = LiveMemory.isTight(running: now, swapPerSecond: swap)
+        if tight { AppLog.log("live-mt: short of memory: \(LiveMemory.summary), swapping \(Int(swap / 1_048_576)) MB/s") }
+        return tight
     }
 }
 

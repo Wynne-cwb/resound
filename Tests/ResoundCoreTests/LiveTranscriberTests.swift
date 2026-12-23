@@ -334,27 +334,43 @@ final class LiveTranscriberTests: XCTestCase {
 
     // MARK: Memory
 
-    func testMemoryIsTightOnCriticalPressureOrTooLittleLeft() {
+    func testStartingNeedsRoomForBothModelsAndNoWarning() {
         let gb: UInt64 = 1 << 30
         func start(_ pressure: Int, _ available: UInt64) -> Bool {
-            LiveMemory.isTight(starting: true, pressure: pressure, freePercent: 60, total: 16 * gb, available: available)
+            LiveMemory.isTight(starting: .init(pressure: pressure, available: available, swapped: 0, at: 0))
         }
         XCTAssertFalse(start(1, 7 * gb / 2))
-        XCTAssertTrue(start(1, 3 * gb), "no room for both models, although 60 % counts as free")
+        XCTAssertTrue(start(1, 3 * gb), "no room for both models")
         XCTAssertTrue(start(2, 6 * gb), "the system already complains")
         XCTAssertTrue(start(4, 6 * gb))
-        func run(_ pressure: Int, _ free: Int) -> Bool {
-            LiveMemory.isTight(starting: false, pressure: pressure, freePercent: free, total: 16 * gb, available: 0)
+    }
+
+    func testRunningMemoryIsTightWhenLittleIsLeftOrItKeepsSwapping() {
+        let gb: UInt64 = 1 << 30
+        let mb = 1_048_576.0
+        func run(_ pressure: Int, _ available: UInt64, swap: Double = 0) -> Bool {
+            LiveMemory.isTight(running: .init(pressure: pressure, available: available, swapped: 0, at: 0), swapPerSecond: swap * mb)
         }
-        XCTAssertFalse(run(2, 12), "already loaded: a warning alone is common on a busy Mac")
-        XCTAssertTrue(run(2, 5))
-        XCTAssertTrue(run(4, 60))
+        XCTAssertFalse(run(2, 2 * gb, swap: 33), "both models running well on a 16 GB M3")
+        XCTAssertTrue(run(2, 2 * gb, swap: 150), "it keeps swapping")
+        XCTAssertFalse(run(1, 2 * gb, swap: 300), "the system does not complain")
+        XCTAssertTrue(run(1, gb - 1), "little is left")
+        XCTAssertTrue(run(4, 6 * gb))
+    }
+
+    func testSwapPerSecondNeedsTwoReadingsCloseTogether() {
+        func r(_ swapped: UInt64, _ at: TimeInterval) -> LiveMemory.Reading { .init(pressure: 1, available: 0, swapped: swapped, at: at) }
+        XCTAssertEqual(LiveMemory.swapPerSecond(nil, r(500, 5)), 0)
+        XCTAssertEqual(LiveMemory.swapPerSecond(r(500, 5), r(1500, 10)), 200)
+        XCTAssertEqual(LiveMemory.swapPerSecond(r(500, 5), r(1500, 100)), 0, "an old reading says nothing about now")
+        XCTAssertEqual(LiveMemory.swapPerSecond(r(1500, 5), r(500, 10)), 0)
     }
 
     func testReadsTheMemoryOfThisMac() throws {
-        let a = try XCTUnwrap(LiveMemory.available())
-        XCTAssertGreaterThan(a, 0)
-        XCTAssertLessThan(a, ProcessInfo.processInfo.physicalMemory)
+        let r = try XCTUnwrap(LiveMemory.read())
+        XCTAssertGreaterThan(r.available, 0)
+        XCTAssertLessThan(r.available, ProcessInfo.processInfo.physicalMemory)
+        XCTAssertTrue([1, 2, 4].contains(r.pressure))
     }
 
     func testShortOfMemoryAtTheStartRecordsWithoutTranslation() async throws {

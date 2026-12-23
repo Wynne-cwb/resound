@@ -53,12 +53,13 @@ final class LiveTranscriptController: ObservableObject {
         translate = d.bool(forKey: Self.enabledKey) && d.bool(forKey: Self.translateKey)
         expanded = d.bool(forKey: Self.expandedKey)
         let store = self.store
+        let memory = LiveMemoryCheck()
         transcriber = LiveTranscriber(
             // Background threads → main, in order (DispatchQueue.main is FIFO; `off` must come last).
             emit: { u in DispatchQueue.main.async { MainActor.assumeIsolated { LiveTranscriptController.shared.apply(u) } } },
             launch: { Self.launch(store) },
             mtLaunch: { Self.mtLaunch(store) },
-            memoryTight: { LiveMemory.isTight(starting: $0) })
+            memoryTight: { memory.isTight(starting: $0) })
     }
 
     /// Called once at app start: refreshes the runtime status, prepares it when the setting is on and
