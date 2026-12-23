@@ -15,6 +15,11 @@ public struct LiveTranscript: Equatable, Sendable {
     public var lines: [LiveLine] = []
     public var draft: LiveDraft?
     public var error: String?
+    /// Told once and kept for the recording; `afterSeq`: the newest line when it came.
+    public struct Notice: Equatable, Sendable { public var text: String; public var afterSeq: Int }
+    public var notice: Notice?
+    /// The pill shows the notice until this many more lines are settled (the list keeps it).
+    static let noticeLines = 2
 
     public init(startedAt: String? = nil, state: LiveState = .off, lines: [LiveLine] = [], draft: LiveDraft? = nil, error: String? = nil) {
         self.startedAt = startedAt; self.state = state; self.lines = lines; self.draft = draft; self.error = error
@@ -42,6 +47,7 @@ public struct LiveTranscript: Equatable, Sendable {
         case .clear: draft = nil
         case .set(let d): draft = d
         }
+        if let n = u.notice { notice = Notice(text: n, afterSeq: lines.last?.seq ?? 0) }
         if let e = u.error { error = e } else if u.state != .failed { error = nil }
         if u.state == .off { self = LiveTranscript(startedAt: startedAt) }
     }
@@ -56,9 +62,11 @@ public struct LiveTranscript: Equatable, Sendable {
     /// The end of the settled text (the last few lines joined), for the pill's second row. With
     /// `translate` it is Chinese-readable: translations instead of English lines.
     public func tail(maxChars: Int = 200, translate: Bool = false) -> String {
+        if let n = notice, (lines.last?.seq ?? 0) < n.afterSeq + Self.noticeLines { return n.text }
         let parts: [String]
         if translate {
-            parts = Array(lines.map { Self.readableLine($0, translate: true) }.filter { !$0.isEmpty }.suffix(4))
+            // From the end: this runs on every update, and a long meeting has hundreds of lines.
+            parts = Array(lines.reversed().lazy.map { Self.readableLine($0, translate: true) }.filter { !$0.isEmpty }.prefix(4)).reversed()
         } else {
             parts = lines.suffix(4).map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         }
@@ -67,10 +75,10 @@ public struct LiveTranscript: Equatable, Sendable {
     }
 
     /// The sentence being spoken, as the pill shows it: with `translate` an English one is left out
-    /// (its Chinese comes once it settles), a Chinese one shows as it is.
+    /// (its Chinese comes once it settles; not after translation stopped), a Chinese one shows as it is.
     public func draftText(translate: Bool = false) -> String {
         let d = draft?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return translate && LiveText.shouldTranslate(d) ? "" : d
+        return translate && notice == nil && LiveText.shouldTranslate(d) ? "" : d
     }
 
     /// 「03:07」 under an hour, 「1:02:03」 from then on (seconds from the start of the recording).

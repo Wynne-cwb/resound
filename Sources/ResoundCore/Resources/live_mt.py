@@ -29,6 +29,7 @@ sys.stdout = sys.stderr
 
 PROMPT = "将以下文本翻译为中文，注意只需要输出翻译后的结果，不要额外解释：\n\n"
 THROTTLE = 0.15       # seconds between streamed partial results
+CACHE_LIMIT = 256 << 20  # bytes of freed buffers MLX may keep for reuse (unbounded by default)
 DEBUG = os.environ.get("LIVE_MT_DEBUG") == "1"
 
 
@@ -50,9 +51,11 @@ def main():
     ap.add_argument("--model", required=True)
     args = ap.parse_args()
 
+    import mlx.core as mx
     from mlx_lm import load, stream_generate
     from mlx_lm.sample_utils import make_sampler
 
+    mx.set_cache_limit(CACHE_LIMIT)
     model, tok = load(args.model)
     sampler = make_sampler(temp=0.0)   # greedy
 

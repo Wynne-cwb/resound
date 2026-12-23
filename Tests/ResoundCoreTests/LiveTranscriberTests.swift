@@ -282,6 +282,65 @@ final class LiveTranscriberTests: XCTestCase {
         XCTAssertTrue(log.updates.isEmpty)
     }
 
+    // MARK: Memory
+
+    func testMemoryIsTightOnCriticalPressureOrTooLittleLeft() {
+        let gb: UInt64 = 1 << 30
+        func tight(_ starting: Bool, _ pressure: Int, _ free: Int, _ total: UInt64) -> Bool {
+            LiveMemory.isTight(starting: starting, pressure: pressure, freePercent: free, total: total)
+        }
+        XCTAssertFalse(tight(true, 1, 60, 16 * gb))
+        XCTAssertFalse(tight(true, 2, 33, 16 * gb), "a warning alone is common on a busy Mac")
+        XCTAssertTrue(tight(true, 4, 60, 16 * gb))
+        XCTAssertTrue(tight(true, 2, 12, 16 * gb), "no room for the model")
+        XCTAssertFalse(tight(false, 2, 12, 16 * gb), "already loaded: fine")
+        XCTAssertTrue(tight(false, 2, 5, 16 * gb))
+        XCTAssertTrue(tight(true, 1, 25, 8 * gb))
+    }
+
+    func testShortOfMemoryAtTheStartRecordsWithoutTranslation() async throws {
+        let log = LiveLog()
+        let t = LiveTranscriber(emit: { log.add($0) }, launch: { self.sh(self.bilingualSidecar) },
+                                mtLaunch: { self.sh(self.fakeMT) }, memoryTight: { _ in true })
+        t.recorderChanged(.recording(startedAt: "P1"))
+        XCTAssertFalse(t.isTranslating)
+        t.recorderChanged(.finishing)
+        let off = await waitUntil(5) { log.updates.last?.state == .off }
+        XCTAssertTrue(off)
+        XCTAssertEqual(log.updates.compactMap(\.notice), [LiveSession.mtPausedText])
+        XCTAssertEqual(log.updates.compactMap(\.line).map(\.translate), [nil, nil, nil])
+    }
+
+    func testRunningShortOfMemoryStopsTheTranslatorAndTheTranscriptGoesOn() async throws {
+        let log = LiveLog()
+        let asr = #"""
+        echo '{"type":"ready"}'
+        echo '{"type":"line","start":0,"end":2,"text":"First English sentence here."}'
+        head -c 2 > /dev/null
+        echo '{"type":"line","start":2,"end":4,"text":"Second English sentence here."}'
+        cat > /dev/null
+        """#
+        let stuck = #"echo '{"type":"ready"}'; cat > /dev/null; sleep 30"#
+        let t = LiveTranscriber(emit: { log.add($0) }, launch: { self.sh(asr) }, mtLaunch: { self.sh(stuck) },
+                                memoryTight: { starting in !starting && log.updates.contains { $0.line?.seq == 1 } })
+        t.memoryPoll = 0.1
+        t.recorderChanged(.recording(startedAt: "P2"))
+        XCTAssertTrue(t.isTranslating)
+        let told = await waitUntil(5) { log.updates.contains { $0.notice != nil } }
+        XCTAssertTrue(told)
+        t.sink()?([0, 0])   // the fake ASR says its second line now
+        let second = await waitUntil(5) { log.updates.contains { $0.line?.seq == 2 } }
+        XCTAssertTrue(second)
+        XCTAssertFalse(t.isTranslating)
+        XCTAssertTrue(t.isRunning)
+        XCTAssertEqual(log.updates.compactMap(\.notice), [LiveSession.mtPausedText], "told once")
+        XCTAssertEqual(log.updates.compactMap(\.translation), [LiveTranslation(seq: 1, zh: "（翻译中断）")])
+        XCTAssertEqual(log.updates.compactMap(\.line).map(\.translate), [true, nil])
+        t.recorderChanged(.finishing)
+        let off = await waitUntil(5) { log.updates.last?.state == .off }
+        XCTAssertTrue(off)
+    }
+
     func testInt16Encoding() {
         let d = LiveSidecar.int16LE([0, 1, -1, 2, 0.5])
         let v = d.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }.map { Int16(littleEndian: $0) }
@@ -401,7 +460,7 @@ final class Counter: @unchecked Sendable {
 
 /// Polls `cond` until it holds or `timeout` passes.
 func waitUntil(_ timeout: TimeInterval = 5, _ cond: () -> Bool) async -> Bool {
-    let end = Date().addingTimeInterval(timeout)
+    let end = Date().addingTimeInterval(max(timeout, 60))   // returns as soon as it holds; a busy Mac can take long to start a process
     while Date() < end {
         if cond() { return true }
         try? await Task.sleep(nanoseconds: 20_000_000)

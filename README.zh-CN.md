@@ -163,7 +163,7 @@ open build/Resound.app
 
 App 运行时会把根目录 `.env` 复制到 `~/Library/Application Support/Resound/.env`，并补 `VAULT_PATH`、`SPEAKER_MODEL`。
 
-**实时转录（可选，应用内）**：**设置 › 通用 › 录音时实时转录**（默认关），其下缩进一行 **英文译成中文**。两个开关存 UserDefaults；需要先装 [uv](https://docs.astral.sh/uv/)（`brew install uv`）。运行环境在 `~/Library/Application Support/Resound/live-asr/`（venv、`ready.json`、`mt-ready.json`），模型在 `~/Library/Application Support/Resound/models/hf/`（Hugging Face 缓存）；想从头来就删掉这两个目录。
+**实时转录（可选，应用内）**：**设置 › 通用 › 录音时实时转录**（默认关），其下缩进一行 **英文译成中文**。两个开关存 UserDefaults；需要先装 [uv](https://docs.astral.sh/uv/)（`brew install uv`）。运行环境在 `~/Library/Application Support/Resound/live-asr/`（venv、`ready.json`、`mt-ready.json`），模型在 `~/Library/Application Support/Resound/models/hf/`（Hugging Face 缓存）；想从头来就删掉这两个目录。两个模型一起约占 2.8GB 内存；可用内存不够时，这一场自动只转录、不翻译，浮窗上会说明。
 
 ## CLI 命令
 

@@ -300,20 +300,64 @@ struct RecBadgeCard: View {
     }
 }
 
-/// The blinking red dot. The endless animation is scoped to its opacity and scale: started with
-/// `withAnimation`, it also caught the panel's resize when both fell into the same update (first recording
-/// after launch), and the pill and list kept swaying between the old and the new position (2026-12-22).
-/// Its own state, so the dot also blinks when the live row appears later and brings a new dot.
+/// The blinking red dot, animated by Core Animation (in the window server). A SwiftUI `repeatForever`
+/// animation re-rendered the overlay on every display refresh: about 80% of a CPU core for as long as a
+/// recording ran (measured 2026-12-23; 1% this way). It is also apart from SwiftUI's transactions, so it
+/// cannot animate the panel's own moves and resizes.
 private struct PulsingDot: View {
     let color: Color
-    @State private var pulse = false
+    var body: some View { PulsingDotLayer(color: NSColor(color)).frame(width: 9, height: 9) }
+}
 
-    var body: some View {
-        Circle().fill(color).frame(width: 9, height: 9)
-            .animation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
-                $0.opacity(pulse ? 0.3 : 1).scaleEffect(pulse ? 0.8 : 1)
+private struct PulsingDotLayer: NSViewRepresentable {
+    let color: NSColor
+
+    func makeNSView(context: Context) -> DotView { DotView() }
+    func updateNSView(_ v: DotView, context: Context) { v.color = color }
+
+    final class DotView: NSView {
+        private let dot = CALayer()
+        var color = NSColor.red { didSet { if color != oldValue { applyColor() } } }
+
+        init() {
+            super.init(frame: NSRect(x: 0, y: 0, width: 9, height: 9))
+            wantsLayer = true
+            dot.frame = bounds
+            dot.cornerRadius = 4.5
+            layer?.addSublayer(dot)
+            applyColor()
+        }
+        required init?(coder: NSCoder) { fatalError("not used") }
+
+        /// Clicks and drags belong to the pill.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        /// Core Animation drops running animations when the view leaves its window: start again.
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil { pulse() }
+        }
+
+        private func applyColor() {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            dot.backgroundColor = color.cgColor
+            CATransaction.commit()
+        }
+
+        private func pulse() {
+            for (key, low) in [("opacity", 0.3), ("transform.scale", 0.8)] {
+                let a = CABasicAnimation(keyPath: key)
+                a.fromValue = 1
+                a.toValue = low
+                a.duration = 1.1
+                a.autoreverses = true
+                a.repeatCount = .infinity
+                a.isRemovedOnCompletion = false   // keeps blinking after the panel was hidden
+                a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                dot.add(a, forKey: key)
             }
-            .onAppear { pulse = true }
+        }
     }
 }
 

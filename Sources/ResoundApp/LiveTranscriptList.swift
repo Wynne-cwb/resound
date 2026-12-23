@@ -14,14 +14,22 @@ struct LiveTranscriptList: View {
     /// Closer than this to the bottom counts as 「at the newest line」.
     private static let followSlack: CGFloat = 24
     private static let bottomID = "live-bottom"
+    /// At the newest line only this many lines are laid out: every update lays out the whole list, and
+    /// with 600 lines that took 50–100 ms several times a second (2026-12-23).
+    private static let recentLines = 100
 
     @State private var follow = true
+    /// The first line shown while scrolled up (seq): fixed then, so the text does not move while reading.
+    @State private var heldFrom = 0
+    /// 「显示更早的」 was pressed: the line to keep on top once the earlier ones are laid out above it.
+    @State private var keepOnTop: Int?
     @State private var last = LiveScrollMetrics(height: -1, minY: 0, viewport: 0)
 
     private var draft: LiveDraft? {
         guard let d = live.transcript.draft, !d.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return d
     }
+    private var firstShown: Int { follow ? (live.transcript.lines.suffix(Self.recentLines).first?.seq ?? 0) : heldFrom }
     private var isEmpty: Bool { live.transcript.lines.isEmpty && draft == nil }
 
     /// What the list says when it has no words to show.
@@ -36,8 +44,8 @@ struct LiveTranscriptList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Text(live.translate ? "实时转录 · 英文译成中文" : "实时转录 · 仅供会上参考")
-                    .font(.system(size: 11.5)).foregroundStyle(pal.text2)
+                Text(live.transcript.notice?.text ?? (live.translate ? "实时转录 · 英文译成中文" : "实时转录 · 仅供会上参考"))
+                    .font(.system(size: 11.5)).foregroundStyle(live.transcript.notice == nil ? pal.text2 : pal.warn)
                 Spacer(minLength: 0)
                 if live.transcript.state == .failed && !isEmpty {
                     Text("已中断").font(.system(size: 11.5)).foregroundStyle(pal.warn)
@@ -61,12 +69,35 @@ struct LiveTranscriptList: View {
         .onChange(of: live.transcript.startedAt) { _, _ in follow = true }
     }
 
+    private func setFollow(_ on: Bool) {
+        if !on { heldFrom = firstShown }
+        follow = on
+    }
+
     private var list: some View {
+        let from = firstShown
+        let shown = live.transcript.lines.drop { $0.seq < from }
+        let earlier = live.transcript.lines.count - shown.count
+        return listBody(shown, earlier: earlier)
+    }
+
+    private func listBody(_ shown: ArraySlice<LiveLine>, earlier: Int) -> some View {
         ScrollViewReader { proxy in
             GeometryReader { outer in
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {   // not lazy: lazy rows change the content height while scrolling
-                    ForEach(live.transcript.lines, id: \.seq) { l in
+                    if earlier > 0 {
+                        Button {
+                            keepOnTop = shown.first?.seq
+                            follow = false
+                            heldFrom = 0
+                        } label: {
+                            Text("显示更早的 \(earlier) 句").font(.system(size: 12)).foregroundStyle(pal.accent)
+                                .frame(maxWidth: .infinity).frame(height: 22)
+                        }
+                        .buttonStyle(.plainHit).hoverCursor()
+                    }
+                    ForEach(shown, id: \.seq) { l in
                         row(time: l.start, text: l.text, muted: false, line: l)
                     }
                     if let d = draft {
@@ -116,12 +147,16 @@ struct LiveTranscriptList: View {
         let atEnd = m.height + m.minY - m.viewport < Self.followSlack
         if m.height != last.height || m.viewport != last.viewport {
             // New words, a resize (or a first layout): stay at the newest line unless I scrolled up.
-            if m.height == last.height && atEnd { follow = true }
+            if m.height == last.height && atEnd { setFollow(true) }
+            if let top = keepOnTop {
+                keepOnTop = nil
+                DispatchQueue.main.async { proxy.scrollTo(top, anchor: .top) }
+            }
             if follow { DispatchQueue.main.async { proxy.scrollTo(Self.bottomID, anchor: .bottom) } }
             return
         }
         // Same content, moved: the user scrolled. Back at the end follows again.
-        if atEnd != follow { follow = atEnd }
+        if atEnd != follow { setFollow(atEnd) }
     }
 
     /// `mm:ss` + the text; under an English line (translation on) its Chinese or 「翻译中…」.

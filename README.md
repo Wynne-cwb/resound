@@ -167,7 +167,7 @@ open build/Resound.app
 
 At runtime the App copies the root `.env` to `~/Library/Application Support/Resound/.env` and adds `VAULT_PATH` and `SPEAKER_MODEL`.
 
-**Live transcript (optional, in-app):** **Settings › General › Live transcript while recording** (off by default) and, under it, **English → Chinese**. Both are stored in UserDefaults; they need [uv](https://docs.astral.sh/uv/) installed (`brew install uv`). The runtime lives in `~/Library/Application Support/Resound/live-asr/` (venv, `ready.json`, `mt-ready.json`) and the models in `~/Library/Application Support/Resound/models/hf/` (Hugging Face cache); delete those folders to start over.
+**Live transcript (optional, in-app):** **Settings › General › Live transcript while recording** (off by default) and, under it, **English → Chinese**. Both are stored in UserDefaults; they need [uv](https://docs.astral.sh/uv/) installed (`brew install uv`). The runtime lives in `~/Library/Application Support/Resound/live-asr/` (venv, `ready.json`, `mt-ready.json`) and the models in `~/Library/Application Support/Resound/models/hf/` (Hugging Face cache); delete those folders to start over. The two models take about 2.8 GB of memory together; when the Mac is short of it, that recording is transcribed without translation and the overlay says so.
 
 ## CLI commands
 

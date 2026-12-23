@@ -20,6 +20,10 @@ sent as a draft. The pause rule is checked every TICK seconds and adapts to the 
     (keeps mixed Chinese/English sentences whole).
 A window is forced at MAX_WIN seconds at the quietest point of its last 3 s.
 
+Load: a draft is skipped while the model is resting (REST times what the last run took), so a slow or
+busy Mac gets fewer drafts instead of a GPU that is never free for the call and the screen. Settled
+lines and the pause rule are not affected.
+
 Run with `python -I live_asr.py --model <hf repo id> --hotwords <file, one word per line>`.
 """
 import argparse
@@ -44,6 +48,8 @@ QUIET_FRAMES = 10     # 0.5 s quiet tail commits the window (checked on draft bo
 FAST_QUIET_FRAMES = 7  # 0.35 s quiet tail commits an English-dominant window (checked every tick)
 MIN_VOICED = 4        # voiced frames a window needs to be worth transcribing / fast-committing
 FORCE_LOOKBACK = 60   # forced commit: quietest frame of the last 3 s
+REST = 1.5            # after a run that took t seconds, no draft for REST * t (drafts use <= 40% of the time)
+CACHE_LIMIT = 256 << 20  # bytes of freed buffers MLX may keep for reuse (unbounded by default)
 CONTEXT_CHARS = 200   # previous transcript passed as the system prompt
 DEBUG = os.environ.get("LIVE_ASR_DEBUG") == "1"
 
@@ -164,10 +170,13 @@ def main():
     feed = Feed(np)
     hot = load_hotwords(args.hotwords)
 
+    import mlx.core as mx
     from mlx_audio.stt import load
 
+    mx.set_cache_limit(CACHE_LIMIT)
     model = load(args.model)
     prev_text = [""]
+    rest_until = [0.0]  # no draft before this time (time.monotonic)
 
     def asr(x):
         sp = None
@@ -177,7 +186,9 @@ def main():
         cap = int(len(x) / SR * 10) + 20
         t = time.monotonic()
         r = model.generate(x, hotwords=hot or None, system_prompt=sp, max_tokens=cap)
-        debug(f"asr {len(x) / SR:.1f}s audio in {time.monotonic() - t:.2f}s")
+        took = time.monotonic() - t
+        rest_until[0] = time.monotonic() + took * REST
+        debug(f"asr {len(x) / SR:.1f}s audio in {took:.2f}s")
         return (r.text or "").strip()
 
     def frame_energy(x):
@@ -250,7 +261,7 @@ def main():
                 draft(commit_at, "")
         elif boundary:
             last_step = pos
-            if not behind:
+            if not behind and time.monotonic() >= rest_until[0]:
                 draft(commit_at, asr(win))
         if final:
             break

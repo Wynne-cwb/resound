@@ -36,6 +36,22 @@ final class LiveTranscriptTests: XCTestCase {
         XCTAssertEqual(t.lines.map(\.text), ["新的一场"], "a new recording starts over")
     }
 
+    func testNoticeShowsInThePillThenOnlyInTheList() {
+        var t = LiveTranscript()
+        t.apply(LiveUpdate(startedAt: "A", state: .listening, line: line(1, "Hello there.", translate: true)))
+        t.apply(LiveUpdate(startedAt: "A", state: .listening, notice: "内存紧张"))
+        XCTAssertEqual(t.tail(translate: true), "内存紧张")
+        t.apply(LiveUpdate(startedAt: "A", state: .listening, line: line(2, "Second one.")))
+        XCTAssertEqual(t.tail(translate: true), "内存紧张")
+        t.apply(LiveUpdate(startedAt: "A", state: .listening, line: line(3, "Third one."),
+                           draft: .set(LiveDraft(start: 6, text: "Still speaking now"))))
+        XCTAssertEqual(t.tail(translate: true), "Second one. Third one.")
+        XCTAssertEqual(t.draftText(translate: true), "Still speaking now", "no Chinese is coming any more")
+        XCTAssertEqual(t.notice?.text, "内存紧张", "the list keeps it")
+        t.apply(LiveUpdate(startedAt: "B", state: .loading))
+        XCTAssertNil(t.notice)
+    }
+
     func testKeepCapsTheLines() {
         var t = LiveTranscript(startedAt: "A", state: .listening)
         for i in 1...5 { t.apply(LiveUpdate(startedAt: "A", state: .listening, line: line(i, "l\(i)")), keep: 3) }

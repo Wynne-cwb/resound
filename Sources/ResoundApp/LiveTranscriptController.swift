@@ -53,7 +53,8 @@ final class LiveTranscriptController: ObservableObject {
             // Background threads → main, in order (DispatchQueue.main is FIFO; `off` must come last).
             emit: { u in DispatchQueue.main.async { MainActor.assumeIsolated { LiveTranscriptController.shared.apply(u) } } },
             launch: { Self.launch(store) },
-            mtLaunch: { Self.mtLaunch(store) })
+            mtLaunch: { Self.mtLaunch(store) },
+            memoryTight: { LiveMemory.isTight(starting: $0) })
     }
 
     /// Called once at app start: refreshes the runtime status, prepares it when the setting is on and
