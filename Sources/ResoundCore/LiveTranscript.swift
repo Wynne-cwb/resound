@@ -47,7 +47,7 @@ public struct LiveTranscript: Equatable, Sendable {
         case .clear: draft = nil
         case .set(let d): draft = d
         }
-        if let n = u.notice { notice = Notice(text: n, afterSeq: lines.last?.seq ?? 0) }
+        if let n = u.notice { notice = n.isEmpty ? nil : Notice(text: n, afterSeq: lines.last?.seq ?? 0) }
         if let e = u.error { error = e } else if u.state != .failed { error = nil }
         if u.state == .off { self = LiveTranscript(startedAt: startedAt) }
     }

@@ -268,6 +268,56 @@ final class LiveTranscriberTests: XCTestCase {
         XCTAssertEqual(offAt, u.count - 1, "off comes last")
     }
 
+    /// Fake ASR: ready, then one English line per 0.2 s of audio fed (3200 samples = 6400 bytes).
+    private let linePerChunk = #"""
+    echo '{"type":"ready"}'
+    n=0
+    while [ "$(head -c 6400 | wc -c)" -eq 6400 ]; do
+      n=$((n+1)); echo "{\"type\":\"line\",\"start\":$n,\"end\":$n,\"text\":\"This is sentence number $n.\"}"
+    done
+    """#
+
+    func testTranslationTurnedOnOffAndOnAgainDuringARecording() async throws {
+        let log = LiveLog()
+        let t = LiveTranscriber(emit: { log.add($0) }, launch: { self.sh(self.linePerChunk) },
+                                mtLaunch: { self.sh(self.fakeMT) }, memoryTight: { $0 })   // short of memory at the start
+        XCTAssertFalse(t.startTranslating(sh(fakeMT)), "no recording yet")
+        t.recorderChanged(.recording(startedAt: "M5"))
+        let feed = try XCTUnwrap(t.sink())
+        let chunk = [Float](repeating: 0.1, count: 3200)
+        func line(_ n: Int) async -> Bool { feed(chunk); return await waitUntil(5) { log.updates.contains { $0.line?.seq == n } } }
+        func zh(_ n: Int) -> [String] { log.updates.compactMap(\.translation).filter { $0.seq == n }.map(\.zh) }
+
+        let l1 = await line(1); XCTAssertTrue(l1)
+        XCTAssertTrue(t.startTranslating(sh(fakeMT)))
+        XCTAssertTrue(t.isTranslating)
+        let l2 = await line(2); XCTAssertTrue(l2)
+        let z2 = await waitUntil(5) { zh(2).last == "译文2" }; XCTAssertTrue(z2)
+
+        // A translator that never answers: turned off, the waiting line says so.
+        t.stopTranslating()
+        XCTAssertFalse(t.isTranslating)
+        XCTAssertTrue(t.startTranslating(sh("cat > /dev/null; sleep 30")))
+        let l3 = await line(3); XCTAssertTrue(l3)
+        t.stopTranslating()
+        XCTAssertEqual(zh(3), ["（翻译已关）"])
+        let l4 = await line(4); XCTAssertTrue(l4)
+
+        // On again at once: the exits of the earlier ones must not stop this one.
+        XCTAssertTrue(t.startTranslating(sh(fakeMT)))
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        XCTAssertTrue(t.isTranslating)
+        let l5 = await line(5); XCTAssertTrue(l5)
+        t.recorderChanged(.finishing)
+        let off = await waitUntil(5) { log.updates.last?.state == .off }
+        XCTAssertTrue(off)
+        XCTAssertEqual(zh(5).last, "译文5", "the last line is finished before off")
+        XCTAssertEqual(log.updates.compactMap(\.line).map(\.translate), [nil, true, true, nil, true])
+        XCTAssertFalse(log.updates.contains { $0.state == .failed })
+        XCTAssertEqual(log.updates.compactMap(\.notice).prefix(2), [LiveSession.mtPausedText, ""], "turning it on takes the notice back")
+        XCTAssertFalse(t.startTranslating(sh(fakeMT)), "the recording is over")
+    }
+
     func testPreloadStartsTheTranslatorAndIdleKillsIt() async throws {
         let log = LiveLog()
         let t = LiveTranscriber(emit: { log.add($0) }, launch: { self.sh("echo '{\"type\":\"ready\"}'; cat > /dev/null; sleep 30") },
@@ -286,16 +336,25 @@ final class LiveTranscriberTests: XCTestCase {
 
     func testMemoryIsTightOnCriticalPressureOrTooLittleLeft() {
         let gb: UInt64 = 1 << 30
-        func tight(_ starting: Bool, _ pressure: Int, _ free: Int, _ total: UInt64) -> Bool {
-            LiveMemory.isTight(starting: starting, pressure: pressure, freePercent: free, total: total)
+        func start(_ pressure: Int, _ available: UInt64) -> Bool {
+            LiveMemory.isTight(starting: true, pressure: pressure, freePercent: 60, total: 16 * gb, available: available)
         }
-        XCTAssertFalse(tight(true, 1, 60, 16 * gb))
-        XCTAssertFalse(tight(true, 2, 33, 16 * gb), "a warning alone is common on a busy Mac")
-        XCTAssertTrue(tight(true, 4, 60, 16 * gb))
-        XCTAssertTrue(tight(true, 2, 12, 16 * gb), "no room for the model")
-        XCTAssertFalse(tight(false, 2, 12, 16 * gb), "already loaded: fine")
-        XCTAssertTrue(tight(false, 2, 5, 16 * gb))
-        XCTAssertTrue(tight(true, 1, 25, 8 * gb))
+        XCTAssertFalse(start(1, 7 * gb / 2))
+        XCTAssertTrue(start(1, 3 * gb), "no room for both models, although 60 % counts as free")
+        XCTAssertTrue(start(2, 6 * gb), "the system already complains")
+        XCTAssertTrue(start(4, 6 * gb))
+        func run(_ pressure: Int, _ free: Int) -> Bool {
+            LiveMemory.isTight(starting: false, pressure: pressure, freePercent: free, total: 16 * gb, available: 0)
+        }
+        XCTAssertFalse(run(2, 12), "already loaded: a warning alone is common on a busy Mac")
+        XCTAssertTrue(run(2, 5))
+        XCTAssertTrue(run(4, 60))
+    }
+
+    func testReadsTheMemoryOfThisMac() throws {
+        let a = try XCTUnwrap(LiveMemory.available())
+        XCTAssertGreaterThan(a, 0)
+        XCTAssertLessThan(a, ProcessInfo.processInfo.physicalMemory)
     }
 
     func testShortOfMemoryAtTheStartRecordsWithoutTranslation() async throws {

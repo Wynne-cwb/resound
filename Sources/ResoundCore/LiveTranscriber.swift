@@ -60,7 +60,7 @@ public struct LiveUpdate: Equatable, Sendable {
     public var draft: DraftChange
     public var translation: LiveTranslation?
     public var error: String?
-    /// Something to tell the user that stays for the recording (translation stopped to save memory).
+    /// Something to tell the user that stays (translation is off to save memory); "" takes it back.
     public var notice: String?
 
     public init(startedAt: String?, state: LiveState, line: LiveLine? = nil, draft: DraftChange = .keep,
@@ -164,7 +164,8 @@ struct LiveSession: Equatable {
     static let failedText = "实时转录中断"
     static let startFailedText = "实时转录没能启动"
     static let mtFailedText = "（翻译中断）"
-    static let mtPausedText = "内存紧张，这场只转录，不翻译"
+    static let mtPausedText = "内存紧张，先只转录，不翻译"
+    static let mtStoppedText = "（翻译已关）"
 
     let startedAt: String
     var seq = 0
@@ -207,8 +208,13 @@ struct LiveSession: Equatable {
 
     var closing: LiveUpdate { LiveUpdate(startedAt: startedAt, state: .off, draft: .clear) }
 
-    /// The translator is off for the rest of the recording to save memory.
-    var paused: LiveUpdate { LiveUpdate(startedAt: startedAt, state: failed ? .failed : ready ? .listening : .loading, notice: Self.mtPausedText) }
+    /// The translator is off to save memory (until the user turns it on).
+    var paused: LiveUpdate { notice(Self.mtPausedText) }
+    /// The user turned translation on or off: that notice no longer holds.
+    var unpaused: LiveUpdate { notice("") }
+    private func notice(_ text: String) -> LiveUpdate {
+        LiveUpdate(startedAt: startedAt, state: failed ? .failed : ready ? .listening : .loading, notice: text)
+    }
 
     /// The translation of line `seq` so far.
     func translation(seq: Int, zh: String) -> LiveUpdate {
@@ -399,22 +405,45 @@ final class LockedDate: @unchecked Sendable {
 /// Whether the Mac has memory to spare for the translation model (2026-12-23). The two live models take
 /// about 2.8 GB; on a Mac that is already short of it, macOS starts swapping and everything freezes.
 public enum LiveMemory {
-    /// The model (about 1.6 GB) and some room to work.
-    static let neededToStart: UInt64 = 2_500 << 20
+    /// Both models are started together: 2.8 GB, and some room for the meeting itself.
+    static let neededToStart: UInt64 = 3_584 << 20
     /// Running with less than this available: give the model's memory back.
     static let neededToRun: UInt64 = 1_000 << 20
 
-    /// `pressure`: kern.memorystatus_vm_pressure_level (1 normal, 2 warning, 4 critical). A warning alone
-    /// is common on a busy 16 GB Mac and does not count. `freePercent`: kern.memorystatus_level.
-    static func isTight(starting: Bool, pressure: Int, freePercent: Int, total: UInt64) -> Bool {
-        if pressure >= 4 { return true }
-        return total / 100 * UInt64(max(0, freePercent)) < (starting ? neededToStart : neededToRun)
+    /// `pressure`: kern.memorystatus_vm_pressure_level (1 normal, 2 warning, 4 critical).
+    /// Starting: `available` (see below) must hold both models, and a warning is enough to wait; the user
+    /// can still turn translation on. `freePercent` (kern.memorystatus_level) is too generous here: it said
+    /// 31 % (4.9 GB) on a 16 GB Mac with 9.6 GB swapped out, and 7.5 GB when 2.6 GB were available (2026-12-23).
+    /// Running: only when it gets serious; a warning alone is common on a busy 16 GB Mac.
+    static func isTight(starting: Bool, pressure: Int, freePercent: Int, total: UInt64, available: UInt64) -> Bool {
+        if starting { return pressure > 1 || available < neededToStart }
+        return pressure >= 4 || total / 100 * UInt64(max(0, freePercent)) < neededToRun
+    }
+
+    /// Bytes that can be used without compressing or swapping: free, purgeable and file cache.
+    public static func available() -> UInt64? {
+        var s = vm_statistics64()
+        var n = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.size / MemoryLayout<integer_t>.size)
+        let host = mach_host_self()
+        defer { mach_port_deallocate(mach_task_self_, host) }
+        let r = withUnsafeMutablePointer(to: &s) { p in
+            p.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { host_statistics64(host, HOST_VM_INFO64, $0, &n) }
+        }
+        guard r == KERN_SUCCESS else { return nil }
+        return (UInt64(s.free_count) + UInt64(s.purgeable_count) + UInt64(s.external_page_count)) * UInt64(getpagesize())
+    }
+
+    /// For the log, to tune the limits: 「3.4 GB available, pressure 1」.
+    public static var summary: String {
+        String(format: "%.1f GB available, pressure %d", Double(available() ?? 0) / 1_073_741_824,
+               sysctl("kern.memorystatus_vm_pressure_level") ?? 0)
     }
 
     /// Now, on this Mac (false when the system does not say).
     public static func isTight(starting: Bool) -> Bool {
-        guard let p = sysctl("kern.memorystatus_vm_pressure_level"), let f = sysctl("kern.memorystatus_level") else { return false }
-        return isTight(starting: starting, pressure: p, freePercent: f, total: ProcessInfo.processInfo.physicalMemory)
+        guard let p = sysctl("kern.memorystatus_vm_pressure_level"), let f = sysctl("kern.memorystatus_level"),
+              let a = available() else { return false }
+        return isTight(starting: starting, pressure: p, freePercent: f, total: ProcessInfo.processInfo.physicalMemory, available: a)
     }
 
     private static func sysctl(_ name: String) -> Int? {
@@ -448,6 +477,9 @@ public final class LiveTranscriber: @unchecked Sendable {
         var mtFailed = false
         /// The translator was not started, or was stopped, because the Mac is short of memory.
         var mtPaused = false
+        /// Counts the translators of this run (it can be turned off and on): messages and the exit of an
+        /// earlier one are ignored.
+        var mtID = 0
         /// Lines sent for translation whose final text has not arrived, and the last text sent per line.
         var pending: [Int] = []
         var lastZh: [Int: String] = [:]
@@ -617,6 +649,38 @@ public final class LiveTranscriber: @unchecked Sendable {
         run.mt?.terminate()
     }
 
+    /// Turns translation on for the recording that is running, whatever the memory (still watched while
+    /// it runs); lines from now on are translated. False when there is no such recording or the
+    /// translator did not start.
+    @discardableResult
+    public func startTranslating(_ l: LiveLaunch) -> Bool {
+        lock.lock()
+        guard let run = current, run.session != nil, !run.exited else { lock.unlock(); return false }
+        if run.translating { lock.unlock(); return true }
+        run.mtFailed = false; run.mtPaused = false; run.pending = []; run.lastZh = [:]
+        lock.unlock()
+        AppLog.log("live-mt turned on: \(LiveMemory.summary)")
+        spawnMt(run, l)
+        lock.lock(); let on = run.translating, update = run.session?.unpaused; lock.unlock()
+        if on, let update { emit(update) }
+        return on
+    }
+
+    /// Turns translation off for the recording that is running and frees its memory at once. The
+    /// transcript goes on; lines still waiting say so.
+    public func stopTranslating() {
+        lock.lock()
+        guard let run = current, let s = run.session, let mt = run.mt else { lock.unlock(); return }
+        run.mt = nil
+        run.mtID += 1
+        let updates = run.pending.map { s.translation(seq: $0, zh: LiveSession.mtStoppedText) }
+        run.pending = []; run.lastZh = [:]
+        lock.unlock()
+        AppLog.log("live-mt turned off: \(LiveMemory.summary)")
+        mt.terminate()
+        for u in updates { emit(u) }
+    }
+
     /// The setting was turned off: end a running live transcript, drop a preload.
     public func disable() {
         end()
@@ -654,18 +718,27 @@ public final class LiveTranscriber: @unchecked Sendable {
         guard let l = mtLaunch() else { return }
         let tight = memoryTight(true)
         lock.lock(); run.mtPaused = tight; lock.unlock()
-        if tight { AppLog.log("live-mt not started: the Mac is short of memory"); return }
+        AppLog.log("live-mt \(tight ? "not started, the Mac is short of memory" : "starting"): \(LiveMemory.summary)")
+        if !tight { spawnMt(run, l) }
+    }
+
+    private func spawnMt(_ run: Run, _ l: LiveLaunch) {
+        lock.lock(); run.mtID += 1; let id = run.mtID; lock.unlock()
         do {
             let mt = try LiveSidecar(l, name: "live-mt", onLine: { [weak self, weak run] d in
                 guard let self, let run, let m = LiveMtMessage.parse(d) else { return }
-                self.mtMessage(m, run)
+                self.mtMessage(m, run, id)
             }, onExit: { [weak self, weak run] status, stderr in
                 guard let self, let run else { return }
-                self.mtExited(run, status: status, stderr: stderr)
+                self.mtExited(run, id, status: status, stderr: stderr)
             })
-            lock.lock(); run.mt = mt; run.mtExited = false; runs[ObjectIdentifier(run)] = run; lock.unlock()
+            lock.lock()
+            // Turned on just as the recording ended: nobody would stop it.
+            if run.ending { lock.unlock(); mt.terminate(); return }
+            run.mt = mt; run.mtExited = false; runs[ObjectIdentifier(run)] = run
+            lock.unlock()
             AppLog.log("live-mt started (pid \(mt.pid))")
-            watchMemory(run, tightBefore: false)
+            watchMemory(run, id, tightBefore: false)
         } catch {
             AppLog.error("live-mt did not start", error)
             lock.lock(); run.mtFailed = true; lock.unlock()
@@ -673,23 +746,23 @@ public final class LiveTranscriber: @unchecked Sendable {
     }
 
     /// Checks memory every `memoryPoll` seconds while the translator of a recording runs.
-    private func watchMemory(_ run: Run, tightBefore: Bool) {
+    private func watchMemory(_ run: Run, _ id: Int, tightBefore: Bool) {
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + memoryPoll) { [weak self, weak run] in
             guard let self, let run else { return }
             self.lock.lock()
-            let on = run.translating && !run.ending, recording = run.session != nil
+            let on = id == run.mtID && run.translating && !run.ending, recording = run.session != nil
             self.lock.unlock()
             guard on else { return }
             let tight = recording && self.memoryTight(false)
-            if tight && tightBefore { self.pauseTranslation(run) } else { self.watchMemory(run, tightBefore: tight) }
+            if tight && tightBefore { self.pauseTranslation(run, id) } else { self.watchMemory(run, id, tightBefore: tight) }
         }
     }
 
     /// Short of memory mid-recording: the translator goes (its memory is free at once), the transcript
     /// goes on untranslated.
-    private func pauseTranslation(_ run: Run) {
+    private func pauseTranslation(_ run: Run, _ id: Int) {
         lock.lock()
-        guard run.translating, !run.ending, let s = run.session else { lock.unlock(); return }
+        guard id == run.mtID, run.translating, !run.ending, let s = run.session else { lock.unlock(); return }
         run.mtFailed = true
         run.mtPaused = true
         let updates = run.pending.map { s.translation(seq: $0, zh: LiveSession.mtFailedText) } + [s.paused]
@@ -697,7 +770,7 @@ public final class LiveTranscriber: @unchecked Sendable {
         run.lastZh = [:]
         let mt = run.mt
         lock.unlock()
-        AppLog.log("live-mt stopped: the Mac is short of memory")
+        AppLog.log("live-mt stopped, the Mac is short of memory: \(LiveMemory.summary)")
         mt?.terminate()
         for u in updates { emit(u) }
     }
@@ -720,10 +793,10 @@ public final class LiveTranscriber: @unchecked Sendable {
         if let (mt, data) = request { mt.send(data) }
     }
 
-    private func mtMessage(_ m: LiveMtMessage, _ run: Run) {
+    private func mtMessage(_ m: LiveMtMessage, _ run: Run, _ id: Int) {
         guard case .zh(let seq, let zh, let done) = m else { return }
         lock.lock()
-        guard let s = run.session, !run.mtFailed, run.pending.contains(seq) else { lock.unlock(); return }
+        guard id == run.mtID, let s = run.session, !run.mtFailed, run.pending.contains(seq) else { lock.unlock(); return }
         var update: LiveUpdate?
         if run.lastZh[seq] != zh {
             run.lastZh[seq] = zh
@@ -734,8 +807,9 @@ public final class LiveTranscriber: @unchecked Sendable {
         if let update { emit(update) }
     }
 
-    private func mtExited(_ run: Run, status: Int32, stderr: String) {
+    private func mtExited(_ run: Run, _ id: Int, status: Int32, stderr: String) {
         lock.lock()
+        guard id == run.mtID else { lock.unlock(); return }   // turned off
         run.mtExited = true
         if run.exited { runs[ObjectIdentifier(run)] = nil }
         let ending = run.ending
