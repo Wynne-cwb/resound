@@ -11,9 +11,18 @@ public enum StreamingMix {
     /// 16k mono float32 输出格式。
     static var out16k: AVAudioFormat { AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: outRate, channels: 1, interleaved: false)! }
 
+    /// Can one track really start `off` seconds after the `earlier` one? Any start while the earlier track was
+    /// running is real: a microphone that only delivers after a reconnect starts late (6 s and more, 2026-12-23).
+    /// Beyond its end (+5 s) the two times are not on the same clock.
+    static func plausibleOffset(_ off: Double, earlier url: URL?) -> Bool {
+        if abs(off) <= 5 { return true }
+        guard let f = url.flatMap({ try? AVAudioFile(forReading: $0) }) else { return false }
+        return abs(off) <= Double(f.length) / f.processingFormat.sampleRate + 5
+    }
+
     /// 把 mic/sys 两路流式重采样到 16k mono、按真实起点对齐（后启动的补前导静音）混音，
     /// 边写边落三个文件：混音 + 两条对齐后的 16k 分轨（wav）。任一路为空/读不了则跳过该路。
-    /// startHost 为各自起点秒（同一 host clock）；nil 或偏移>5s 视为不加前导静音（按 0 对齐）。
+    /// startHost 为各自起点秒（同一 host clock）；nil 或偏移不可信（见 `plausibleOffset`）时不加前导静音（按 0 对齐）。
     public static func mixTo16k(mic micURL: URL?, sys sysURL: URL?,
                                 micStartHost: Double?, sysStartHost: Double?,
                                 outputDir: URL = FileManager.default.temporaryDirectory,
@@ -23,7 +32,7 @@ public enum StreamingMix {
         var micLead = 0, sysLead = 0
         if let m = micStartHost, let s = sysStartHost {
             let off = m - s
-            if abs(off) > 5 { log(String(format: "  ⚠️ 两轨起点偏移异常（%.2fs），按 0 对齐", off)) }
+            if !plausibleOffset(off, earlier: off > 0 ? sysURL : micURL) { log(String(format: "  ⚠️ 两轨起点偏移异常（%.2fs），按 0 对齐", off)) }
             else if off > 0 { micLead = Int(off * outRate) }
             else if off < 0 { sysLead = Int(-off * outRate) }
         }

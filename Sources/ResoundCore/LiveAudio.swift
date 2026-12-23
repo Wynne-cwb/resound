@@ -88,17 +88,41 @@ public final class LiveResampler {
         return out
     }
 
-    /// Copies a ScreenCaptureKit audio sample buffer into an AVAudioPCMBuffer (its own format).
+    /// Copies a capture sample buffer (system audio or microphone) into an AVAudioPCMBuffer: its own format,
+    /// or Float32 at the same rate and channels when `downmix` cannot read that one (e.g. 24-bit).
     public static func pcmBuffer(from sb: CMSampleBuffer) -> AVAudioPCMBuffer? {
         guard let desc = CMSampleBufferGetFormatDescription(sb),
-              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc) else { return nil }
-        var streamDesc = asbd.pointee
-        guard let fmt = AVAudioFormat(streamDescription: &streamDesc) else { return nil }
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc),
+              let fmt = pcmFormat(asbd.pointee) else { return nil }
         let frames = CMSampleBufferGetNumSamples(sb)
         guard frames > 0, let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(frames)) else { return nil }
         buf.frameLength = AVAudioFrameCount(frames)
         let st = CMSampleBufferCopyPCMDataIntoAudioBufferList(sb, at: 0, frameCount: Int32(frames), into: buf.mutableAudioBufferList)
-        return st == noErr ? buf : nil
+        guard st == noErr else { return nil }
+        switch fmt.commonFormat {
+        case .pcmFormatFloat32, .pcmFormatInt16, .pcmFormatInt32: return buf
+        default: return float32(buf)
+        }
+    }
+
+    /// AVAudioFormat needs a channel layout above 2 channels (audio interfaces, microphone arrays) and is
+    /// nil without one, which would drop every buffer. The channels are averaged anyway: discrete is enough.
+    private static func pcmFormat(_ asbd: AudioStreamBasicDescription) -> AVAudioFormat? {
+        var d = asbd
+        guard d.mChannelsPerFrame > 2 else { return AVAudioFormat(streamDescription: &d) }
+        guard let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | d.mChannelsPerFrame) else { return nil }
+        return AVAudioFormat(streamDescription: &d, channelLayout: layout)
+    }
+
+    /// Same rate and channels, only the sample type changes.
+    private static func float32(_ b: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        let f = b.format
+        let out = f.channelLayout.map { AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: f.sampleRate, interleaved: false, channelLayout: $0) }
+            ?? AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: f.sampleRate, channels: f.channelCount, interleaved: false)
+        guard let out, let conv = AVAudioConverter(from: f, to: out),
+              let buf = AVAudioPCMBuffer(pcmFormat: out, frameCapacity: b.frameLength),
+              (try? conv.convert(to: buf, from: b)) != nil else { return nil }
+        return buf
     }
 }
 

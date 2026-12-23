@@ -125,4 +125,65 @@ final class LiveAudioTests: XCTestCase {
         let back = (Int(4.1 * 48000)..<Int(4.9 * 48000)).map { b.floatChannelData![0][$0] }
         XCTAssertEqual(zeroCrossingHz(back, rate: 48000), 440, accuracy: 10)
     }
+
+    /// A capture sample buffer as a device delivers it: interleaved, without a channel layout.
+    private func captureSample(channels: UInt32, bits: UInt32, data: Data, frames: Int) throws -> CMSampleBuffer {
+        let frameBytes = channels * bits / 8
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: 48000, mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: (bits == 32 ? kAudioFormatFlagIsFloat : kAudioFormatFlagIsSignedInteger) | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: frameBytes, mFramesPerPacket: 1, mBytesPerFrame: frameBytes,
+            mChannelsPerFrame: channels, mBitsPerChannel: bits, mReserved: 0)
+        var fd: CMAudioFormatDescription?
+        XCTAssertEqual(CMAudioFormatDescriptionCreate(allocator: nil, asbd: &asbd, layoutSize: 0, layout: nil, magicCookieSize: 0,
+                                                      magicCookie: nil, extensions: nil, formatDescriptionOut: &fd), noErr)
+        var bb: CMBlockBuffer?
+        XCTAssertEqual(CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: data.count, blockAllocator: nil,
+                                                          customBlockSource: nil, offsetToData: 0, dataLength: data.count,
+                                                          flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &bb), noErr)
+        let block = try XCTUnwrap(bb)
+        data.withUnsafeBytes { p in
+            XCTAssertEqual(CMBlockBufferReplaceDataBytes(with: p.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: data.count), noErr)
+        }
+        var sb: CMSampleBuffer?
+        XCTAssertEqual(CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: nil, dataBuffer: block, formatDescription: try XCTUnwrap(fd),
+                                                                            sampleCount: frames, presentationTimeStamp: .zero,
+                                                                            packetDescriptions: nil, sampleBufferOut: &sb), noErr)
+        return try XCTUnwrap(sb)
+    }
+
+    /// Audio interfaces and microphone arrays: more than 2 channels must reach the mic track, not be dropped.
+    func testMultichannelMicrophoneIsRecorded() throws {
+        for ch in [1, 2, 3, 4, 8] as [Int] {
+            let n = 4800
+            // Every channel carries its own level, so the average shows that all of them were read.
+            let samples = (0..<n * ch).map { Float($0 % ch + 1) / 10 }
+            let sb = try captureSample(channels: UInt32(ch), bits: 32, data: samples.withUnsafeBytes { Data($0) }, frames: n)
+            let buf = try XCTUnwrap(LiveResampler.pcmBuffer(from: sb), "\(ch) channels")
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("mic-multi-\(UUID().uuidString).caf")
+            defer { try? FileManager.default.removeItem(at: url) }
+            let track = try MicTrack(url: url, format: try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)))
+            track.append(buf, host: 1)
+            track.close()
+            let f = try AVAudioFile(forReading: url)
+            XCTAssertEqual(f.length, AVAudioFramePosition(n), "\(ch) channels")
+            let b = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(n)))
+            try f.read(into: b)
+            XCTAssertEqual(b.floatChannelData![0][n / 2], Float(ch + 1) / 20, accuracy: 0.001, "\(ch) channels")
+        }
+    }
+
+    /// 24-bit devices: `downmix` has no case for it, the buffer comes as Float32.
+    func test24BitMicrophoneIsRead() throws {
+        for ch in [1, 2, 4] as [Int] {
+            let n = 480
+            let half = Data([0x00, 0x00, 0x40])   // 0.5, little endian
+            let data = (0..<n * ch).reduce(into: Data()) { d, _ in d.append(half) }
+            let buf = try XCTUnwrap(LiveResampler.pcmBuffer(from: captureSample(channels: UInt32(ch), bits: 24, data: data, frames: n)), "\(ch) channels")
+            let r = try XCTUnwrap(LiveResampler(inputFormat: buf.format, outputRate: 48000))
+            let out = r.process(buf)
+            XCTAssertEqual(out.count, n)
+            XCTAssertEqual(out[n / 2], 0.5, accuracy: 0.001, "\(ch) channels")
+        }
+    }
 }

@@ -1966,3 +1966,13 @@ Claude design 重做了「侧栏折叠按钮 / Library 文件夹 / Ask 历史」
 **现象**：录会议途中 App 崩溃。
 **根因**：`MeetWatcher` 用 ScriptingBridge 枚举浏览器窗口时，窗口或标签页恰好关闭会抛 `NSRangeException`，Swift 接不住 ObjC 异常，整个 App 中止。
 **对策**：新增 `CObjCSafe`（`RSCatchObjCException`），每个浏览器实例的读取包在里面，出异常就跳过这一轮。
+
+## review 补修：多声道麦克风录不进去、麦克风晚出声时两轨错位（2026-12-23）
+两处都是 PR 5 review 时用合成数据测出来的，不是真机上碰到的。
+**① 超过 2 个声道的麦克风整场录不进去**（外置声卡、麦克风阵列）
+- **根因**：`AVAudioFormat(streamDescription:)` 对 2 声道以上且没有声道布局的格式返回 nil，`LiveResampler.pcmBuffer` 把每一块数据都丢了；`MicCapture` 又因此认为没有数据，反复重连。
+- **对策**：超过 2 声道时补一个 discrete 布局（反正是自己平均各声道，不需要真实布局）。`downmix` 读不了的采样格式（如 24-bit）先转成 Float32。
+**② 麦克风比系统音晚 5 秒以上出声，整条麦克风轨错位**
+- **根因**：`StreamingMix` 把超过 5 s 的起点差当成异常、按 0 对齐。换成 `MicCapture` 后，开录 4 s 没数据会重连，再加上蓝牙启动，真实的起点差就可能超过 5 s。
+- **对策**：只要后开始的一轨起点落在先开始那一轨的时长之内（+5 s），就按真实时间补静音；超出才算两个时钟对不上，仍按 0 对齐。
+**验证**：`LiveAudioTests` 新增 2 条（1/2/3/4/8 声道写进麦克风轨、24-bit 1/2/4 声道），新增 `StreamingMixTests`（两个方向各 6 种起点差）；修之前 3/4/8 声道全丢，晚 6 s 被放到第 0 秒。**没验证**：真的多声道 / 24-bit 设备。
