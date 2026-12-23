@@ -48,6 +48,9 @@ final class LiveTranscriptTests: XCTestCase {
         XCTAssertEqual(t.tail(translate: true), "Second one. Third one.")
         XCTAssertEqual(t.draftText(translate: true), "Still speaking now", "no Chinese is coming any more")
         XCTAssertEqual(t.notice?.text, "内存紧张", "the list keeps it")
+        var on = t
+        on.apply(LiveUpdate(startedAt: "A", state: .listening, notice: ""))
+        XCTAssertNil(on.notice, "translation was turned on")
         t.apply(LiveUpdate(startedAt: "B", state: .loading))
         XCTAssertNil(t.notice)
     }

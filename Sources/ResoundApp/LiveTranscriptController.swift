@@ -33,6 +33,10 @@ final class LiveTranscriptController: ObservableObject {
     /// Settings as last read (published so views follow them).
     @Published private(set) var enabled: Bool
     @Published private(set) var translate: Bool
+    /// The switch in the transcript list was turned off (this recording only).
+    @Published private(set) var translateOff = false
+    /// English lines get their Chinese now: the setting is on, and neither the switch nor memory stopped it.
+    var translating: Bool { translate && !translateOff && transcript.notice == nil }
 
     let store: LiveAsrStore
     private var transcriber: LiveTranscriber!
@@ -132,6 +136,7 @@ final class LiveTranscriptController: ObservableObject {
             if currentStartedAt != at {
                 currentStartedAt = at
                 transcript = LiveTranscript(startedAt: at)
+                translateOff = false
             }
             transcriber.recorderChanged(.recording(startedAt: at))
         case .finishing:
@@ -145,6 +150,18 @@ final class LiveTranscriptController: ObservableObject {
     /// after the phase went to `.recording`.
     func sink() -> (@Sendable ([Float]) -> Void)? { transcriber.sink() }
 
+    /// The switch in the transcript list: this recording only, whatever the memory.
+    func setTranslating(_ on: Bool) {
+        guard recording, translate, on != translating else { return }
+        if on {
+            guard let l = store.mtLaunch(), transcriber.startTranslating(l) else { return }
+        } else {
+            transcriber.stopTranslating()
+        }
+        translateOff = !on
+        recomputeBar()
+    }
+
     private func apply(_ u: LiveUpdate) {
         // Late words of an earlier recording (its sidecar was still finishing) must not wipe this one.
         if let at = u.startedAt, at != currentStartedAt { return }
@@ -153,7 +170,7 @@ final class LiveTranscriptController: ObservableObject {
     }
 
     private func recomputeBar() {
-        let row = LiveBarRow.make(recording: recording, setting: enabled, live: transcript, asr: asrStatus.state, translate: translate)
+        let row = LiveBarRow.make(recording: recording, setting: enabled, live: transcript, asr: asrStatus.state, translate: translate && !translateOff)
         if row != barRow { barRow = row }
     }
 

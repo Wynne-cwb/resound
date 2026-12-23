@@ -41,14 +41,25 @@ struct LiveTranscriptList: View {
         }
     }
 
+    private var title: String {
+        if let n = live.transcript.notice { return n.text }
+        if !live.translate { return "实时转录 · 仅供会上参考" }
+        return live.translateOff ? "实时转录 · 翻译已关" : "实时转录 · 英文译成中文"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Text(live.transcript.notice?.text ?? (live.translate ? "实时转录 · 英文译成中文" : "实时转录 · 仅供会上参考"))
+                Text(title)
                     .font(.system(size: 11.5)).foregroundStyle(live.transcript.notice == nil ? pal.text2 : pal.warn)
                 Spacer(minLength: 0)
                 if live.transcript.state == .failed && !isEmpty {
                     Text("已中断").font(.system(size: 11.5)).foregroundStyle(pal.warn)
+                } else if live.translate && live.mtStatus.state == .ready {
+                    Text("翻译").font(.system(size: 11.5)).foregroundStyle(pal.text2)
+                    SwitchToggle(on: Binding(get: { live.translating }, set: { live.setTranslating($0) }), pal: pal)
+                        .scaleEffect(0.7, anchor: .trailing).frame(height: 14)
+                        .help(live.translating ? "关掉这次录音的翻译，把内存让出来" : "翻译这次录音后面的英文")
                 }
             }
             .padding(.init(top: 9, leading: 14, bottom: 5, trailing: 14))
