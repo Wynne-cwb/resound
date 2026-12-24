@@ -234,17 +234,43 @@ public struct IndexPipeline {
         log("✅ 重打标完成：\(done) 条录音")
     }
 
-    // MARK: 检索（hybrid + RRF；rerank 留待下一步）
+    // MARK: 检索（hybrid + RRF + optional rerank）
+    // Vector KNN + keyword (tokenized BM25, see Index.keywordSearch), fused with RRF; keyword only when
+    // vectors are not available. Either way an optional LLM rerank picks the final topK.
+
+    /// Rerank candidates when vector and keyword lists are fused: two independent signals already
+    /// agree on the top of the list.
+    public static let hybridRerankCandidates = 15
+    /// Rerank candidates when only the keyword list exists. Keyword ranking alone is noisier (a chunk
+    /// can rank high on one rare word while the answer sits a few places lower), so the reranker gets a
+    /// deeper pool: 30 chunks × ≤ 300 characters keeps the rerank prompt around 10k characters, about
+    /// twice the hybrid prompt, which is still one fast call.
+    public static let keywordRerankCandidates = 30
 
     public func search(query: String, indexPath: URL, topK: Int = 5, pool: Int = 40,
                        rerank: Bool = false, rerankModel: String? = nil,
-                       rerankCandidates: Int = 15,
-                       filters: Index.Filters = .init()) async throws -> [SearchHit] {
-        let index = try Index(path: indexPath, dim: config.embeddingDim)
-        let qvec = try await EmbeddingClient(config: config).embedQuery(query)
-        let vHits = try index.vectorSearch(qvec, k: pool, filters: filters)
-        let fHits = try index.ftsSearch(query, k: pool, filters: filters)
-        let fused = rrf([vHits, fHits], topK: rerank ? rerankCandidates : topK).map { $0.hit }
+                       rerankCandidates: Int? = nil,
+                       filters: Index.Filters = .init(),
+                       keywordTuning: Index.KeywordTuning = .init(),
+                       onVectorFailure: (Error) -> Void = { _ in }) async throws -> [SearchHit] {
+        let index = try Index(path: indexPath)   // pinned: searching never changes the vector table
+        var lists: [[SearchHit]] = []
+        // Without an embedding key, or when the call fails (offline, quota), the search is keyword only.
+        if !config.embeddingKey.isEmpty, index.hasVectorTable, index.dim == config.embeddingDim {
+            do {
+                let qvec = try await EmbeddingClient(config: config).embedQuery(query)
+                lists.append(try index.vectorSearch(qvec, k: pool, filters: filters))
+            } catch {
+                onVectorFailure(error)
+            }
+        }
+        let hybrid = !lists.isEmpty
+        let candidates = rerankCandidates
+            ?? (hybrid ? Self.hybridRerankCandidates : Self.keywordRerankCandidates)
+        lists.append(try index.keywordSearch(query, k: max(pool, candidates), filters: filters,
+                                             tuning: keywordTuning))
+        let fused = rrf(lists, topK: rerank ? max(candidates, topK) : topK).map { $0.hit }
+        guard !fused.isEmpty else { return [] }
         guard rerank else { return Array(fused.prefix(topK)) }
 
         let chat = ChatClient(config: config, modelOverride: rerankModel ?? config.rerankModel, purpose: "rerank")

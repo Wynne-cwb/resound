@@ -70,16 +70,17 @@ struct LibraryView: View {
                         VStack(spacing: 2) {
                             folderHeader(sec)
                             if !vm.isCollapsed(sec.id) {
-                                if sec.recordings.isEmpty && vm.query.isEmpty {
+                                if sec.recordings.isEmpty && vm.query.isEmpty && !sec.hasChildren {
                                     Text("该文件夹暂无录音 · 可拖拽录音到此")
                                         .font(.system(size: 11.5)).foregroundStyle(pal.text3)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .padding(.horizontal, 11).padding(.vertical, 9)
                                 } else {
-                                    ForEach(sec.recordings) { r in recordingRow(r) }
+                                    ForEach(sec.recordings) { r in recordingRow(r).zIndex(vm.moveMenuFor == r.id ? 10 : 0) }   // 「移动到」浮层盖住下面的行
                                 }
                             }
                         }
+                        .padding(.leading, sec.level == 0 ? 0 : 14)
                         .dropDestination(for: String.self) { items, _ in
                             guard let rid = items.first else { return false }
                             vm.move(rid, to: sec.folderId); return true
@@ -88,7 +89,8 @@ struct LibraryView: View {
                         }
                         .zIndex(vm.moveMenuFor != nil && sec.recordings.contains { $0.id == vm.moveMenuFor } ? 10 : 0)
                     }
-                    if secs.allSatisfy({ $0.recordings.isEmpty }) && !vm.query.isEmpty {
+                    if !vm.query.isEmpty && !vm.selectionMode { contentResults }
+                    if secs.allSatisfy({ $0.recordings.isEmpty }) && !vm.query.isEmpty && !vm.searchingContent && (vm.contentHits.isEmpty || vm.selectionMode) {
                         Text("没有匹配「\(vm.query)」的录音").font(.system(size: 12)).foregroundStyle(pal.text3).padding(.top, 20)
                     }
                 }
@@ -98,6 +100,38 @@ struct LibraryView: View {
         }
         .frame(width: 300)
         .background(pal.sidebar)
+    }
+
+    /// 搜索结果的第二部分：转录里提到搜索词的录音，点开直接定位到那一句。
+    @ViewBuilder private var contentResults: some View {
+        if !vm.contentHits.isEmpty {
+            HStack(spacing: 8) {
+                Image(systemName: "text.magnifyingglass").font(.system(size: 12)).foregroundStyle(pal.text2)
+                Text("转录里提到").font(.system(size: 12.5, weight: .bold)).foregroundStyle(pal.text)
+                Spacer(minLength: 4)
+                Text("\(vm.contentHits.count)").font(.system(size: 11)).monospacedDigit().foregroundStyle(pal.text3)
+            }
+            .frame(height: 26).padding(.horizontal, 9).padding(.vertical, 6).padding(.top, 6)
+            ForEach(vm.contentHits) { h in contentRow(h) }
+        }
+    }
+
+    private func contentRow(_ h: LibraryModel.ContentHit) -> some View {
+        Button { vm.openContentHit(h) } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(h.rec.title).font(.system(size: 12.5)).foregroundStyle(pal.text).lineLimit(1)
+                highlightedTerms(h.snippet, query: vm.query, pal: pal)
+                    .font(.system(size: 11.5)).foregroundStyle(pal.text2).lineLimit(3).multilineTextAlignment(.leading)
+                Text([shortDate(h.rec.recordedAt), mmss(h.start), h.speaker].compactMap { $0 }.joined(separator: " · "))
+                    .font(.system(size: 11)).foregroundStyle(pal.text3).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .background(hoverId == "hit-" + h.id ? pal.accentSoft : .clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plainHit).hoverCursor()
+        .onHover { hoverId = $0 ? "hit-" + h.id : (hoverId == "hit-" + h.id ? nil : hoverId) }
     }
 
     private func folderHeader(_ sec: LibraryModel.Section) -> some View {
@@ -118,7 +152,7 @@ struct LibraryView: View {
                         folderAction("trash", danger: true) { vm.confirmDeleteFolderId = sec.folderId! }
                     }
                 } else {
-                    Text("\(sec.recordings.count)").font(.system(size: 11)).monospacedDigit().foregroundStyle(pal.text3)
+                    Text("\(sec.total)").font(.system(size: 11)).monospacedDigit().foregroundStyle(pal.text3)
                 }
             }
             .frame(height: 26)   // 固定行高（容纳 26px 操作按钮）：hover 出按钮时不撑高，避免列表抖动
@@ -132,6 +166,19 @@ struct LibraryView: View {
         .onHover { hoverFolderId = $0 ? sec.id : (hoverFolderId == sec.id ? nil : hoverFolderId) }
         .contextMenu {
             if let fid = sec.folderId {
+                if vm.org.folder(fid).map({ vm.org.effectiveParent(of: $0) == nil }) == true {
+                    Button("新建子文件夹…") { vm.openNewFolder(parentId: fid) }
+                }
+                let targets = vm.parentChoices(for: fid)
+                let nested = vm.org.folder(fid).flatMap { vm.org.effectiveParent(of: $0) } != nil
+                if nested || !targets.isEmpty {
+                    Menu("移动文件夹到") {
+                        if nested { Button("最外层") { vm.moveFolder(fid, to: nil) } }
+                        if nested && !targets.isEmpty { Divider() }
+                        ForEach(targets) { t in Button(t.name) { vm.moveFolder(fid, to: t.id) } }
+                    }
+                }
+                Divider()
                 Button("重命名文件夹") { vm.openRenameFolder(fid) }
                 Button("删除文件夹", role: .destructive) { vm.confirmDeleteFolderId = fid }
             }
@@ -144,9 +191,10 @@ struct LibraryView: View {
 
     @ViewBuilder private func moveMenu(_ r: RecordingSummary) -> some View {
         Menu("移动到") {
-            ForEach(vm.folders) { f in
+            let org = vm.org
+            ForEach(org.ordered()) { f in
                 Button { vm.move(r.id, to: f.id) } label: {
-                    if vm.assign[r.id] == f.id { Label(f.name, systemImage: "checkmark") } else { Text(f.name) }
+                    if vm.assign[r.id] == f.id { Label(org.path(of: f), systemImage: "checkmark") } else { Text(org.path(of: f)) }
                 }
             }
             if !vm.folders.isEmpty { Divider() }
@@ -339,12 +387,20 @@ struct LibraryView: View {
 
     /// 「移动到」内联浮层（点行内文件夹图标弹出）。
     private func movePopover(_ r: RecordingSummary) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
+        let org = vm.org
+        let list = org.ordered()
+        return VStack(alignment: .leading, spacing: 1) {
             Text("移动到").font(.system(size: 10.5, weight: .semibold)).tracking(0.5).foregroundStyle(pal.text3)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.top, 5).padding(.bottom, 6)
-            ForEach(vm.folders) { f in
-                moveItem(name: f.name, icon: "folder", active: vm.assign[r.id] == f.id) { vm.move(r.id, to: f.id) }
+            ScrollView {
+                VStack(spacing: 1) {
+                    ForEach(list) { f in
+                        moveItem(name: f.name, icon: "folder", active: vm.assign[r.id] == f.id) { vm.move(r.id, to: f.id) }
+                            .padding(.leading, org.effectiveParent(of: f) == nil ? 0 : 14)
+                    }
+                }
             }
+            .frame(height: min(CGFloat(list.count) * 31, 280))
             moveItem(name: "未分类", icon: "tray", active: vm.assign[r.id] == nil || !vm.folders.contains { $0.id == vm.assign[r.id] }) { vm.move(r.id, to: nil) }
             Rectangle().fill(pal.border).frame(height: 1).padding(.vertical, 5)
             Button { vm.openNewFolder(moveRec: r.id) } label: {
@@ -1419,6 +1475,18 @@ func highlightMatches(in input: AttributedString, query: String, pal: Palette) -
 /// 高亮 query 命中的纯文本 → Text（转录行用）。
 func highlightedText(_ s: String, query: String, pal: Palette) -> Text {
     Text(highlightMatches(in: AttributedString(s), query: query, pal: pal))
+}
+
+/// 高亮搜索词拆出的每个关键词（与内容搜索同一套拆词和匹配规则）。
+func highlightedTerms(_ s: String, query: String, pal: Palette) -> Text {
+    var attr = AttributedString(s)
+    for r in KeywordQuery.matchRanges(in: s, terms: KeywordQuery(query).words) {
+        guard let lo = AttributedString.Index(r.lowerBound, within: attr),
+              let hi = AttributedString.Index(r.upperBound, within: attr) else { continue }
+        attr[lo..<hi].backgroundColor = pal.warn.opacity(0.45)
+        attr[lo..<hi].foregroundColor = pal.text
+    }
+    return Text(attr)
 }
 
 // MARK: - 日期格式

@@ -38,11 +38,20 @@ public struct SearchHit {
 }
 
 /// 派生索引：SQLite + FTS5(trigram) + sqlite-vec。向量存前 L2 归一化（L2 排序≈cosine）。
+///
+/// Vectors are optional. `dim == nil` (vector search off, or a caller that never touches vectors)
+/// pins the index to whatever `chunks_vec` already has and never creates, drops or recreates it, so
+/// turning vectors off never wipes chunks or stored vectors. `dim != nil` (vector search on) creates the
+/// table if missing; when the existing table has another dimension (the embedding model changed) only
+/// `chunks_vec` is recreated — chunks, FTS and the embedding / enrichment caches stay.
 public final class Index {
     let db: OpaquePointer
-    public let dim: Int
+    /// Dimension of `chunks_vec`; 0 when there is no vector table.
+    public private(set) var dim: Int
+    /// Whether `chunks_vec` exists (false: vector writes and vector search are skipped).
+    public private(set) var hasVectorTable: Bool
 
-    public init(path: URL, dim: Int) throws {
+    public init(path: URL, dim: Int? = nil) throws {
         try? FileManager.default.createDirectory(
             at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
         var handle: OpaquePointer?
@@ -50,12 +59,13 @@ public final class Index {
             throw IndexError.open(path.path)
         }
         self.db = h
-        self.dim = dim
+        self.dim = dim ?? 0
+        self.hasVectorTable = false
         var err: UnsafeMutablePointer<CChar>?
         guard sqlite3_vec_init(db, &err, nil) == SQLITE_OK else {
             throw IndexError.open("sqlite_vec_init: \(err.map { String(cString: $0) } ?? "?")")
         }
-        try createSchema()
+        try createSchema(dim: dim)
     }
 
     deinit { sqlite3_close(db) }
@@ -67,7 +77,7 @@ public final class Index {
         }
     }
 
-    private func createSchema() throws {
+    private func createSchema(dim wanted: Int?) throws {
         try exec("""
         create table if not exists meta(key text primary key, value text);
         create table if not exists recordings(
@@ -77,25 +87,33 @@ public final class Index {
             id integer primary key, recording_id text, idx integer,
             text text, context text, start real, end real, person_id text);
         create virtual table if not exists chunks_fts using fts5(text, tokenize='trigram');
-        create virtual table if not exists chunks_vec using vec0(embedding float[\(dim)]);
         create table if not exists enrichment_cache(hash text primary key, context text, model text);
         create table if not exists embedding_cache(hash text primary key, vec text, model text);
         create table if not exists speaker_refs(name text primary key, count integer, vec text);
         create table if not exists documents(id text primary key, title text, imported_at text);
         create table if not exists doc_links(doc_id text, recording_id text);
         """)
-        // 向量表维度自适应：建库时机可能早于维度探测（onboarding 自动验证是异步的，
-        // App 启动即建库 → 先按默认 4096 建了表），真实模型维度不同（如 gemini 3072）
-        // 时后续插入必报维度不匹配、且 create-if-not-exists 永远不会自己修好。
-        // 发现 DDL 里的维度 ≠ 当前配置 → 重建向量表并清掉 chunks/FTS（索引是派生物，
-        // 重建索引即恢复；embedding_cache 按模型分键不受影响）。
-        if let existing = vecTableDim(), existing != dim {
+        let existing = vecTableDim()
+        switch (wanted, existing) {
+        case (nil, let have?):
+            // Vectors off: pin to the existing table, whatever its dimension.
+            dim = have; hasVectorTable = true
+        case (nil, nil):
+            dim = 0; hasVectorTable = false
+        case (let want?, nil):
+            try exec("create virtual table chunks_vec using vec0(embedding float[\(want)])")
+            dim = want; hasVectorTable = true
+        case (let want?, let have?) where want == have:
+            dim = want; hasVectorTable = true
+        case (let want?, _):
+            // Vectors on with another dimension (embedding model changed): the stored vectors are
+            // unusable for the new model, so only the vector table is recreated. Chunks and FTS stay
+            // searchable by keyword; reindexing fills the vectors again (cached embeddings are reused).
             try exec("""
             drop table if exists chunks_vec;
-            delete from chunks;
-            delete from chunks_fts;
-            create virtual table chunks_vec using vec0(embedding float[\(dim)]);
+            create virtual table chunks_vec using vec0(embedding float[\(want)]);
             """)
+            dim = want; hasVectorTable = true
         }
         // 增量迁移（旧库 create-if-not-exists 不会加新列）。
         addColumnIfMissing(table: "chunks", column: "recording_date", decl: "text")
@@ -237,17 +255,47 @@ public final class Index {
 
     /// 删除某录音已有的 chunks（重建幂等）。
     public func deleteChunks(recordingId: String) throws {
+        try deleteChunks(where: "recording_id", equals: recordingId)
+    }
+
+    /// Deletes the chunks whose `column` equals `value`, with their FTS rows and (when the vector
+    /// table exists) their vectors. `column` is one of the fixed names used by the callers above.
+    private func deleteChunks(where column: String, equals value: String) throws {
+        precondition(column == "recording_id" || column == "doc_id")
         var st: OpaquePointer?
-        sqlite3_prepare_v2(db, "select id from chunks where recording_id=?", -1, &st, nil)
-        bindText(st, 1, recordingId)
+        sqlite3_prepare_v2(db, "select id from chunks where \(column)=?", -1, &st, nil)
+        bindText(st, 1, value)
         var ids: [Int64] = []
         while sqlite3_step(st) == SQLITE_ROW { ids.append(sqlite3_column_int64(st, 0)) }
         sqlite3_finalize(st)
         for rid in ids {
-            try exec("delete from chunks_fts where rowid=\(rid)")
-            try exec("delete from chunks_vec where rowid=\(rid)")
+            try run("delete from chunks_fts where rowid=?") { sqlite3_bind_int64($0, 1, rid) }
+            if hasVectorTable {
+                try run("delete from chunks_vec where rowid=?") { sqlite3_bind_int64($0, 1, rid) }
+            }
         }
-        try exec("delete from chunks where recording_id='\(recordingId.replacingOccurrences(of: "'", with: "''"))'")
+        try run("delete from chunks where \(column)=?") { bindText($0, 1, value) }
+    }
+
+    /// Runs one parameterized statement to completion.
+    private func run(_ sql: String, bind: (OpaquePointer?) -> Void) throws {
+        var st: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { throw IndexError.sql(lastErr()) }
+        defer { sqlite3_finalize(st) }
+        bind(st)
+        guard sqlite3_step(st) == SQLITE_DONE else { throw IndexError.sql(lastErr()) }
+    }
+
+    /// Row counts (chunks / vectors / embedding cache / enrichment cache) for health and migration checks.
+    public func counts() -> (chunks: Int, vectors: Int, embeddingCache: Int, enrichmentCache: Int) {
+        func count(_ table: String) -> Int {
+            var st: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "select count(*) from \(table)", -1, &st, nil) == SQLITE_OK else { return 0 }
+            defer { sqlite3_finalize(st) }
+            return sqlite3_step(st) == SQLITE_ROW ? Int(sqlite3_column_int64(st, 0)) : 0
+        }
+        return (count("chunks"), hasVectorTable ? count("chunks_vec") : 0,
+                count("embedding_cache"), count("enrichment_cache"))
     }
 
     // MARK: 文档（来源类型 document）
@@ -266,17 +314,7 @@ public final class Index {
 
     /// 删除某文档已有的 chunks（重建幂等）。
     public func deleteChunks(docId: String) throws {
-        var st: OpaquePointer?
-        sqlite3_prepare_v2(db, "select id from chunks where doc_id=?", -1, &st, nil)
-        bindText(st, 1, docId)
-        var ids: [Int64] = []
-        while sqlite3_step(st) == SQLITE_ROW { ids.append(sqlite3_column_int64(st, 0)) }
-        sqlite3_finalize(st)
-        for rid in ids {
-            try exec("delete from chunks_fts where rowid=\(rid)")
-            try exec("delete from chunks_vec where rowid=\(rid)")
-        }
-        try exec("delete from chunks where doc_id='\(docId.replacingOccurrences(of: "'", with: "''"))'")
+        try deleteChunks(where: "doc_id", equals: docId)
     }
 
     /// 重写某文档的关联录音镜像（事实源是 document.yaml；这里只做快速反查镜像）。
@@ -310,12 +348,21 @@ public final class Index {
         return out
     }
 
+    /// Title of an indexed document, or nil.
+    public func documentTitle(id: String) -> String? {
+        var st: OpaquePointer?
+        sqlite3_prepare_v2(db, "select title from documents where id=?", -1, &st, nil)
+        defer { sqlite3_finalize(st) }
+        bindText(st, 1, id)
+        guard sqlite3_step(st) == SQLITE_ROW, let c = sqlite3_column_text(st, 0) else { return nil }
+        return String(cString: c)
+    }
+
     /// 删除某文档的全部索引数据（chunks + documents 行 + 关联镜像）。
     public func deleteDocument(id: String) throws {
         try deleteChunks(docId: id)
-        let safe = id.replacingOccurrences(of: "'", with: "''")
-        try exec("delete from doc_links where doc_id='\(safe)'")
-        try exec("delete from documents where id='\(safe)'")
+        try run("delete from doc_links where doc_id=?") { bindText($0, 1, id) }
+        try run("delete from documents where id=?") { bindText($0, 1, id) }
     }
 
     /// 清理「已不在 vault 里」的文档残留（chunks/documents/doc_links）。删文档若没走到索引清理、
@@ -334,10 +381,16 @@ public final class Index {
         for id in ids where !valid.contains(id) { try deleteDocument(id: id) }
     }
 
+    /// Inserts one chunk + its FTS row, and its vector when `embedding` is given (nil = vector search
+    /// off: the chunk is keyword-searchable only).
     public func insertChunk(recordingId: String?, idx: Int, text: String, context: String?,
                             start: Double, end: Double, personId: String?,
-                            recordingDate: String?, embedding: [Float],
+                            recordingDate: String?, embedding: [Float]?,
                             sourceKind: String = "recording", docId: String? = nil) throws {
+        if let e = embedding {
+            guard hasVectorTable else { throw IndexError.sql("no vector table (index opened without a dimension)") }
+            guard e.count == dim else { throw IndexError.sql("embedding has \(e.count) dims, index has \(dim)") }
+        }
         var st: OpaquePointer?
         sqlite3_prepare_v2(db,
             "insert into chunks(recording_id,idx,text,context,start,end,person_id,recording_date,source_kind,doc_id) values(?,?,?,?,?,?,?,?,?,?)",
@@ -364,6 +417,7 @@ public final class Index {
         sqlite3_finalize(f)
 
         // 向量（归一化 → JSON）
+        guard let embedding else { return }
         var v: OpaquePointer?
         sqlite3_prepare_v2(db, "insert into chunks_vec(rowid,embedding) values(?,?)", -1, &v, nil)
         sqlite3_bind_int64(v, 1, rowid); bindText(v, 2, vectorJSON(normalize(embedding)))
@@ -426,7 +480,7 @@ public final class Index {
     /// 删除某录音的全部索引数据（chunks + recordings 行）。
     public func deleteRecording(id: String) throws {
         try deleteChunks(recordingId: id)
-        try exec("delete from recordings where id='\(id.replacingOccurrences(of: "'", with: "''"))'")
+        try run("delete from recordings where id=?") { bindText($0, 1, id) }
     }
 
     public func allRecordingIds() -> [String] {
@@ -497,7 +551,9 @@ public final class Index {
         return (sql, bind)
     }
 
+    /// KNN over `chunks_vec`; empty when there is no vector table or the query has another dimension.
     public func vectorSearch(_ queryVec: [Float], k: Int, filters: Filters = Filters()) throws -> [SearchHit] {
+        guard hasVectorTable, queryVec.count == dim else { return [] }
         // vec0 的 KNN 不支持前置过滤：带任何过滤时把候选放大，过滤后仍够用（个人 wiki 规模可接受）。
         let knnK = filters.isActive ? max(k, 4000) : k
         let (clause, bind) = filterClause(filters)
@@ -517,48 +573,263 @@ public final class Index {
         return readHits(st)
     }
 
+    /// Keyword search (kept under its old name for callers); see `keywordSearch`.
     public func ftsSearch(_ query: String, k: Int, filters: Filters = Filters()) throws -> [SearchHit] {
-        let phrase = "\"" + query.replacingOccurrences(of: "\"", with: "") + "\""
+        try keywordSearch(query, k: k, filters: filters)
+    }
+
+    /// Knobs of the keyword ranking. The defaults are what search uses; the eval command can vary them.
+    public struct KeywordTuning: Sendable {
+        /// BM25 term-frequency saturation and length normalisation (the usual Okapi values).
+        public var k1: Double = 1.2
+        public var b: Double = 0.75
+        /// Weight of a query term found in the recording / document title, relative to one BM25
+        /// "IDF unit" of content. Titles name the meeting, so a title match is strong evidence.
+        public var titleWeight: Double = 1.0
+        /// Rows each candidate leg (FTS, LIKE, title) may contribute before scoring.
+        public var candidatesPerLeg: Int = 300
+        /// At most this many short (< 3 character) terms are matched with LIKE (each one is a scan).
+        public var maxLikeTerms: Int = 8
+        public init() {}
+    }
+
+    /// Keyword search for natural-language queries.
+    ///
+    /// The query becomes terms (`KeywordQuery`: NLTokenizer words, whole Latin/digit terms, adjacent
+    /// CJK pairs, no stopwords). Candidates come from three bounded legs, all with the filters applied
+    /// in SQL: the trigram FTS5 index for terms of ≥ 3 characters (quoted phrases OR-ed, ordered by
+    /// FTS5 bm25), a parameterized LIKE scan for shorter terms (trigram cannot match them), and the
+    /// chunks of recordings / documents whose title contains a term. Every candidate is then scored with
+    /// one BM25 over all terms (IDF from the whole index, TF on the chunk's indexed text), plus a
+    /// title bonus, so FTS and LIKE matches rank on the same scale. `score` is that BM25 (higher first).
+    public func keywordSearch(_ query: String, k: Int, filters: Filters = Filters(),
+                              tuning: KeywordTuning = KeywordTuning()) throws -> [SearchHit] {
+        let q = KeywordQuery(query)
+        guard !q.isEmpty, k > 0 else { return [] }
+        let longTerms = q.terms.filter { $0.count >= 3 }
+        let shortTerms = Array(q.terms.filter { $0.count < 3 }.prefix(tuning.maxLikeTerms))
+        let terms = longTerms + shortTerms
+
+        // Corpus statistics for IDF / length normalisation (whole index, not the filtered subset).
+        let (total, avgLen) = corpusStats()
+        guard total > 0 else { return [] }
+        var df: [String: Int] = [:]
+        for t in longTerms { df[t] = try ftsCount(t) }
+        for (t, n) in zip(shortTerms, try likeCounts(shortTerms)) { df[t] = n }
+        let idf = Dictionary(uniqueKeysWithValues: terms.map { t -> (String, Double) in
+            let n = Double(df[t] ?? 0)
+            return (t, log(1 + (Double(total) - n + 0.5) / (n + 0.5)))
+        })
+
+        var ids: [Int64] = []
+        var seen = Set<Int64>()
+        func collect(_ more: [Int64]) { for id in more where seen.insert(id).inserted { ids.append(id) } }
+        if !longTerms.isEmpty {
+            collect(try ftsCandidates(longTerms, limit: tuning.candidatesPerLeg, filters: filters))
+        }
+        if !shortTerms.isEmpty {
+            collect(try likeCandidates(shortTerms, weights: shortTerms.map { idf[$0] ?? 0 },
+                                       limit: tuning.candidatesPerLeg, filters: filters))
+        }
+        if tuning.titleWeight > 0 {
+            collect(try titleCandidates(terms, weights: terms.map { idf[$0] ?? 0 },
+                                        limit: tuning.candidatesPerLeg, filters: filters))
+        }
+        guard !ids.isEmpty else { return [] }
+
+        // Short Latin terms ("ai", "os", "c1") only count as whole words: as substrings they would
+        // match inside "email", "most", "c10". (SQL LIKE cannot express word boundaries, so the LIKE
+        // leg over-selects and its document frequency is an upper bound; scoring here is exact.)
+        let wholeWord = Set(shortTerms.filter { $0.allSatisfy { $0.isASCII } })
+
+        // Score every candidate with the same BM25.
+        var scored: [(hit: SearchHit, score: Double)] = []
+        for row in try candidateRows(ids) {
+            let doc = row.doc.lowercased()
+            let len = Double(doc.count)
+            let norm = tuning.k1 * (1 - tuning.b + tuning.b * len / max(avgLen, 1))
+            var s = 0.0
+            for t in terms {
+                let tf = Double(occurrences(of: t, in: doc, wholeWord: wholeWord.contains(t)))
+                if tf > 0 { s += (idf[t] ?? 0) * tf * (tuning.k1 + 1) / (tf + norm) }
+            }
+            if tuning.titleWeight > 0, let title = row.title?.lowercased() {
+                for t in terms where occurrences(of: t, in: title, wholeWord: wholeWord.contains(t)) > 0 {
+                    s += tuning.titleWeight * (idf[t] ?? 0)
+                }
+            }
+            guard s > 0 else { continue }
+            scored.append((row.hit, s))
+        }
+        scored.sort { $0.score != $1.score ? $0.score > $1.score : $0.hit.rowid < $1.hit.rowid }
+        return scored.prefix(k).map { e in
+            let h = e.hit
+            return SearchHit(rowid: h.rowid, text: h.text, recordingId: h.recordingId, start: h.start,
+                             end: h.end, score: e.score, personId: h.personId, recordingDate: h.recordingDate,
+                             sourceKind: h.sourceKind, docId: h.docId, docTitle: h.docTitle)
+        }
+    }
+
+    // MARK: Keyword search helpers (every value is a bound parameter)
+
+    /// Chunk text as FTS indexes it: context (when the chunk has one) + newline + text.
+    private static let docExpr = "(case when c.context is null then c.text else c.context || char(10) || c.text end)"
+    private static let titleExpr = "coalesce(r.title, d.title, '')"
+
+    private func corpusStats() -> (count: Int, avgLen: Double) {
+        var st: OpaquePointer?
+        let sql = "select count(*), avg(length(ifnull(c.context,'')) + length(c.text)) from chunks c"
+        guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { return (0, 0) }
+        defer { sqlite3_finalize(st) }
+        guard sqlite3_step(st) == SQLITE_ROW else { return (0, 0) }
+        return (Int(sqlite3_column_int64(st, 0)), sqlite3_column_double(st, 1))
+    }
+
+    /// Number of chunks containing `term` (trigram FTS5, term ≥ 3 characters).
+    private func ftsCount(_ term: String) throws -> Int {
+        var st: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "select count(*) from chunks_fts where chunks_fts match ?", -1, &st, nil)
+                == SQLITE_OK else { throw IndexError.sql(lastErr()) }
+        defer { sqlite3_finalize(st) }
+        bindText(st, 1, KeywordQuery.ftsMatchExpression([term]))
+        return sqlite3_step(st) == SQLITE_ROW ? Int(sqlite3_column_int64(st, 0)) : 0
+    }
+
+    /// Number of chunks containing each short term, in one scan.
+    private func likeCounts(_ terms: [String]) throws -> [Int] {
+        guard !terms.isEmpty else { return [] }
+        let sums = terms.map { _ in "sum(\(Self.docExpr) like ? escape '\\')" }.joined(separator: ", ")
+        var st: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "select \(sums) from chunks c", -1, &st, nil) == SQLITE_OK else {
+            throw IndexError.sql(lastErr())
+        }
+        defer { sqlite3_finalize(st) }
+        for (i, t) in terms.enumerated() { bindText(st, Int32(i + 1), KeywordQuery.likePattern(t)) }
+        guard sqlite3_step(st) == SQLITE_ROW else { return terms.map { _ in 0 } }
+        return terms.indices.map { Int(sqlite3_column_int64(st, Int32($0))) }
+    }
+
+    private func ftsCandidates(_ terms: [String], limit: Int, filters: Filters) throws -> [Int64] {
         let (clause, bind) = filterClause(filters)
         let sql = """
-        select c.id, c.text, c.recording_id, c.start, c.end, f.rank, c.person_id, c.recording_date,
-               c.source_kind, c.doc_id, d.title
-        from chunks_fts f join chunks c on c.id = f.rowid
-        left join documents d on d.id = c.doc_id
-        where chunks_fts match ? \(clause) order by f.rank limit \(k)
+        select c.id from chunks_fts f join chunks c on c.id = f.rowid
+        where chunks_fts match ? \(clause) order by bm25(chunks_fts) limit ?
         """
         var st: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { throw IndexError.sql(lastErr()) }
         defer { sqlite3_finalize(st) }
         var bi: Int32 = 1
-        bindText(st, bi, phrase); bi += 1
+        bindText(st, bi, KeywordQuery.ftsMatchExpression(terms)); bi += 1
         bind(st, &bi)
-        return readHits(st)
+        sqlite3_bind_int64(st, bi, Int64(limit))
+        return readIds(st)
+    }
+
+    /// Chunks containing any short term, best first by the IDF-weighted count of terms they contain.
+    private func likeCandidates(_ terms: [String], weights: [Double], limit: Int,
+                                filters: Filters) throws -> [Int64] {
+        try weightedMatchCandidates(expr: Self.docExpr, terms: terms, weights: weights,
+                                    limit: limit, filters: filters)
+    }
+
+    /// Chunks of recordings / documents whose title contains a term, best titles first.
+    private func titleCandidates(_ terms: [String], weights: [Double], limit: Int,
+                                 filters: Filters) throws -> [Int64] {
+        try weightedMatchCandidates(expr: Self.titleExpr, terms: terms, weights: weights,
+                                    limit: limit, filters: filters)
+    }
+
+    private func weightedMatchCandidates(expr: String, terms: [String], weights: [Double], limit: Int,
+                                         filters: Filters) throws -> [Int64] {
+        guard !terms.isEmpty else { return [] }
+        let (clause, bind) = filterClause(filters)
+        let score = terms.map { _ in "? * (\(expr) like ? escape '\\')" }.joined(separator: " + ")
+        let sql = """
+        select id from (
+            select c.id as id, (\(score)) as s
+            from chunks c
+            left join recordings r on r.id = c.recording_id
+            left join documents d on d.id = c.doc_id
+            where 1 = 1 \(clause)
+        ) where s > 0 order by s desc, id limit ?
+        """
+        var st: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { throw IndexError.sql(lastErr()) }
+        defer { sqlite3_finalize(st) }
+        var bi: Int32 = 1
+        for (t, w) in zip(terms, weights) {
+            // A tiny floor keeps a term with IDF ≈ 0 (in every chunk) from vanishing from the filter.
+            sqlite3_bind_double(st, bi, max(w, 1e-6)); bi += 1
+            bindText(st, bi, KeywordQuery.likePattern(t)); bi += 1
+        }
+        bind(st, &bi)
+        sqlite3_bind_int64(st, bi, Int64(limit))
+        return readIds(st)
+    }
+
+    private func readIds(_ st: OpaquePointer?) -> [Int64] {
+        var out: [Int64] = []
+        while sqlite3_step(st) == SQLITE_ROW { out.append(sqlite3_column_int64(st, 0)) }
+        return out
+    }
+
+    /// Candidate rows with the text BM25 scores (`doc`) and the recording / document title.
+    private func candidateRows(_ ids: [Int64]) throws -> [(hit: SearchHit, doc: String, title: String?)] {
+        var out: [(SearchHit, String, String?)] = []
+        for batch in ids.chunked(into: 500) {
+            let ph = Array(repeating: "?", count: batch.count).joined(separator: ",")
+            let sql = """
+            select c.id, c.text, c.recording_id, c.start, c.end, 0.0, c.person_id, c.recording_date,
+                   c.source_kind, c.doc_id, d.title, \(Self.docExpr), r.title
+            from chunks c
+            left join recordings r on r.id = c.recording_id
+            left join documents d on d.id = c.doc_id
+            where c.id in (\(ph))
+            """
+            var st: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { throw IndexError.sql(lastErr()) }
+            defer { sqlite3_finalize(st) }
+            for (i, id) in batch.enumerated() { sqlite3_bind_int64(st, Int32(i + 1), id) }
+            while sqlite3_step(st) == SQLITE_ROW {
+                guard let hit = readHit(st) else { continue }
+                let doc = sqlite3_column_text(st, 11).map { String(cString: $0) } ?? hit.text
+                let title = sqlite3_column_text(st, 12).map { String(cString: $0) } ?? hit.docTitle
+                out.append((hit, doc, title))
+            }
+        }
+        return out
     }
 
     private func readHits(_ st: OpaquePointer?) -> [SearchHit] {
         var hits: [SearchHit] = []
         while sqlite3_step(st) == SQLITE_ROW {
-            let person = sqlite3_column_text(st, 6).map { String(cString: $0) }
-            let date = sqlite3_column_text(st, 7).map { String(cString: $0) }
-            let kind = sqlite3_column_text(st, 8).map { String(cString: $0) } ?? "recording"
-            let docId = sqlite3_column_text(st, 9).map { String(cString: $0) }
-            let docTitle = sqlite3_column_text(st, 10).map { String(cString: $0) }
-            let recId = sqlite3_column_text(st, 2).map { String(cString: $0) } ?? ""
-            hits.append(SearchHit(
-                rowid: sqlite3_column_int64(st, 0),
-                text: String(cString: sqlite3_column_text(st, 1)),
-                recordingId: recId,
-                start: sqlite3_column_double(st, 3),
-                end: sqlite3_column_double(st, 4),
-                score: sqlite3_column_double(st, 5),
-                personId: person,
-                recordingDate: date,
-                sourceKind: kind,
-                docId: docId,
-                docTitle: docTitle))
+            if let h = readHit(st) { hits.append(h) }
         }
         return hits
+    }
+
+    /// The current row (columns: id, text, recording_id, start, end, score, person_id,
+    /// recording_date, source_kind, doc_id, doc title) as a hit.
+    private func readHit(_ st: OpaquePointer?) -> SearchHit? {
+        guard let textPtr = sqlite3_column_text(st, 1) else { return nil }
+        let person = sqlite3_column_text(st, 6).map { String(cString: $0) }
+        let date = sqlite3_column_text(st, 7).map { String(cString: $0) }
+        let kind = sqlite3_column_text(st, 8).map { String(cString: $0) } ?? "recording"
+        let docId = sqlite3_column_text(st, 9).map { String(cString: $0) }
+        let docTitle = sqlite3_column_text(st, 10).map { String(cString: $0) }
+        let recId = sqlite3_column_text(st, 2).map { String(cString: $0) } ?? ""
+        return SearchHit(
+            rowid: sqlite3_column_int64(st, 0),
+            text: String(cString: textPtr),
+            recordingId: recId,
+            start: sqlite3_column_double(st, 3),
+            end: sqlite3_column_double(st, 4),
+            score: sqlite3_column_double(st, 5),
+            personId: person,
+            recordingDate: date,
+            sourceKind: kind,
+            docId: docId,
+            docTitle: docTitle)
     }
 
     // MARK: 录音级摘要 + 时间筛选（digest 模式用）
@@ -642,6 +913,25 @@ public final class Index {
 private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 private func bindText(_ st: OpaquePointer?, _ idx: Int32, _ s: String) {
     sqlite3_bind_text(st, idx, s, -1, SQLITE_TRANSIENT)
+}
+
+/// Non-overlapping occurrences of `needle` in `haystack` (both already lowercased). With `wholeWord`,
+/// an occurrence counts only when no ASCII letter or digit touches it on either side (CJK, spaces and
+/// punctuation are boundaries: "AI工具" contains "ai", "email" does not).
+func occurrences(of needle: String, in haystack: String, wholeWord: Bool = false) -> Int {
+    guard !needle.isEmpty else { return 0 }
+    func isWordChar(_ c: Character) -> Bool { c.isASCII && (c.isLetter || c.isNumber) }
+    var n = 0
+    var from = haystack.startIndex
+    while let r = haystack.range(of: needle, options: .literal, range: from..<haystack.endIndex) {
+        from = r.upperBound
+        if wholeWord {
+            if r.lowerBound > haystack.startIndex, isWordChar(haystack[haystack.index(before: r.lowerBound)]) { continue }
+            if r.upperBound < haystack.endIndex, isWordChar(haystack[r.upperBound]) { continue }
+        }
+        n += 1
+    }
+    return n
 }
 
 func normalize(_ v: [Float]) -> [Float] {

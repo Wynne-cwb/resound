@@ -139,6 +139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        BusyReporter.shared.start()   // busy.json 换成本次启动的 pid，安装脚本据此判断能不能退出
         NotificationCenter.default.addObserver(self, selector: #selector(windowWillClose(_:)),
                                                name: NSWindow.willCloseNotification, object: nil)
     }

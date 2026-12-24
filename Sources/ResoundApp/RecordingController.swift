@@ -19,7 +19,11 @@ final class RecordingController: ObservableObject {
     @Published var phase: Phase = .idle {
         // The live transcript follows the phase: preload at meetingDetected, start at recording,
         // end at finishing / idle (it is a no-op while 「录音时实时转录」 is off).
-        didSet { if phase != oldValue { LiveTranscriptController.shared.recorderChanged(phase, startedAt: recStart) } }
+        didSet {
+            guard phase != oldValue else { return }
+            BusyReporter.shared.setRecording(phase == .recording || phase == .finishing)   // the installer waits for this
+            LiveTranscriptController.shared.recorderChanged(phase, startedAt: recStart)
+        }
     }
     @Published var watching = false
     @Published var recSeconds = 0

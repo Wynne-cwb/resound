@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 把 SwiftPM 的 ResoundApp 可执行打包成可运行的 Resound.app（含权限声明 + ad-hoc 签名）。
 # 用法：scripts/bundle-app.sh [debug|release]   默认 release
-# 产物：build/Resound.app   （build/ 已 gitignored）
+# 产物：build/Resound.app   （build/ 已 gitignored）；设 RESOUND_BUNDLE_OUT 可改到别的路径（install-app.sh 用）
 set -euo pipefail
 CONFIG="${1:-release}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,7 +15,8 @@ BIN_DIR="$REPO/.build/$CONFIG"
 EXE="$BIN_DIR/ResoundApp"
 [ -f "$EXE" ] || { echo "找不到可执行：$EXE"; exit 1; }
 
-APP="$REPO/build/Resound.app"
+APP="${RESOUND_BUNDLE_OUT:-$REPO/build/Resound.app}"
+case "$APP" in */Resound.app) ;; *) echo "RESOUND_BUNDLE_OUT 必须以 /Resound.app 结尾"; exit 1 ;; esac
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 

@@ -49,6 +49,21 @@ public struct Glossary {
         terms.isEmpty ? nil : terms.joined(separator: ", ")
     }
 
+    /// 只替换完整的英文单词：变体以英文字母或数字开头（结尾）时，前面（后面）不能紧挨着英文字母或数字。
+    /// 否则「org = O」会把 OS 变成 orgS、CONDITION 变成 CorgNDITIorgN。中文不分词，仍按子串替换。
+    static func replace(_ variant: String, with canonical: String, in text: String) -> (text: String, count: Int) {
+        func isWordChar(_ c: Character?) -> Bool { c.map { $0.isASCII && ($0.isLetter || $0.isNumber) } ?? false }
+        let pattern = (isWordChar(variant.first) ? "(?<![A-Za-z0-9])" : "")
+            + NSRegularExpression.escapedPattern(for: variant)
+            + (isWordChar(variant.last) ? "(?![A-Za-z0-9])" : "")
+        guard !variant.isEmpty, let re = try? NSRegularExpression(pattern: pattern) else { return (text, 0) }
+        let range = NSRange(text.startIndex..., in: text)
+        let n = re.numberOfMatches(in: text, range: range)
+        guard n > 0 else { return (text, 0) }
+        return (re.stringByReplacingMatches(in: text, range: range,
+                                            withTemplate: NSRegularExpression.escapedTemplate(for: canonical)), n)
+    }
+
     /// 别名纠正：把转录里的变体替换成规范词，返回纠正后 Transcript 和替换处数（仅按段文本计）。
     public func apply(to transcript: Transcript) -> (transcript: Transcript, replacements: Int) {
         guard !corrections.isEmpty else { return (transcript, 0) }
@@ -57,10 +72,9 @@ public struct Glossary {
         func fix(_ s: String, counting: Bool) -> String {
             var out = s
             for (canonical, variant) in corrections where out.contains(variant) {
-                if counting {
-                    count += out.components(separatedBy: variant).count - 1
-                }
-                out = out.replacingOccurrences(of: variant, with: canonical)
+                let r = Self.replace(variant, with: canonical, in: out)
+                if counting { count += r.count }
+                out = r.text
             }
             return out
         }

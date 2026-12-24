@@ -144,26 +144,31 @@ final class LibraryModel: ObservableObject {
     private var pendingCiteTime: Double?     // 引用带的时间点，等详情后台载入完再定位
     @Published var analyzingId: String?     // 正在识别说话人的录音 id（仅该条显示 loading，不影响其他）
     var analyzing: Bool { analyzingId != nil && analyzingId == selectedId }
-    @Published var identifyingIds: Set<String> = []   // 导入后台正在识别说话人(+摘要)的录音 id（可多条排队）
+    @Published var identifyingIds: Set<String> = [] { didSet { reportBusy() } }   // 导入后台正在识别说话人(+摘要)的录音 id（可多条排队）
     var identifyingSelected: Bool { selectedId.map { identifyingIds.contains($0) } ?? false }
     private var speakerQueue: [RecordingSummary] = []  // 后台说话人识别串行队列（避免多条同时跑 Sortformer 抢 ANE）
     private var speakerWorking = false
     @Published var namingInProgress: String?   // 正在保存/注册声纹的说话人标签
     @Published var summaryText: String? { didSet { matchCountCache.removeAll() } }
     @Published var summaryTemplateId: String?
-    @Published var summarizingIds: Set<String> = []   // 正在生成摘要的录音 id（可并发多条，各自显示 loading）
+    @Published var summarizingIds: Set<String> = [] { didSet { reportBusy() } }   // 正在生成摘要的录音 id（可并发多条，各自显示 loading）
     var summarizing: Bool { selectedId.map { summarizingIds.contains($0) } ?? false }
     @Published var chosenTemplateId: String?
     @Published var tplMenuOpen = false
 
     // 文件夹组织 + 录音库检索
-    @Published var query = ""                       // 录音库搜索（按标题）
+    @Published var query = "" { didSet { if query != oldValue { searchContent() } } }   // 录音库搜索（标题 + 转录内容）
+    @Published var contentHits: [ContentHit] = []    // 转录里提到搜索词的录音（每条录音取最相关的一段）
+    @Published var searchingContent = false
+    struct ContentHit: Identifiable { let rec: RecordingSummary; let start: Double; let snippet: String; let speaker: String?; var id: String { rec.id } }
+    private var searchTask: Task<Void, Never>?
     @Published var folders: [LibraryFolder] = []
     @Published var assign: [String: String] = [:]   // recId -> folderId
+    private var orgMigrations: [String]?             // library.json 里不归这里管的字段，保存时原样写回
     @Published var collapsed: Set<String> = []       // 折叠的分组 key（folderId 或 "_none"）
     @Published var folderEditor: FolderEditor?       // 新建/重命名文件夹弹窗
     @Published var confirmDeleteFolderId: String?
-    struct FolderEditor: Identifiable { let id = UUID(); var folderId: String?; var name: String }
+    struct FolderEditor: Identifiable { let id = UUID(); var folderId: String?; var name: String; var parentId: String? = nil }
     static let unfiledKey = "_none"
 
     // 智能推算文件夹建议（派生存储，不进 vault；采纳才写 library.json）
@@ -175,7 +180,7 @@ final class LibraryModel: ObservableObject {
     @Published var findOpen = false
     @Published var findQuery = ""
     @Published var replaceText = ""
-    @Published var reindexing = false              // 转录改完后，正在把更正同步进检索索引
+    @Published var reindexing = false { didSet { reportBusy() } }              // 转录改完后，正在把更正同步进检索索引
     private var reindexTask: Task<Void, Never>?
 
     // 文件夹：移动菜单 + 拖拽
@@ -188,7 +193,7 @@ final class LibraryModel: ObservableObject {
     @Published var selectionMode = false           // 列表进入多选模式（勾选录音以合并）
     @Published var mergeSelection: Set<String> = [] // 已勾选待合并的录音 id
     @Published var mergeSheet: MergeState?          // 合并确认弹窗（标题可编辑）
-    @Published var merging = false                  // 合并进行中（音频拼接+转录）
+    @Published var merging = false { didSet { reportBusy() } }                  // 合并进行中（音频拼接+转录）
     struct MergeState {
         var ids: [String]            // 参与合并的录音 id，已按 recordedAt 升序（=合并时间轴顺序）
         var titles: [String]         // 与 ids 对应的原标题（弹窗里展示顺序）
@@ -204,8 +209,13 @@ final class LibraryModel: ObservableObject {
     @Published var importing = false
     @Published var importItems: [ImportItem] = []
     @Published var pendingImports: [ImportItem] = []   // 已入列、正在后台转写的导入/录音项（显示在录音库顶部）
-    private var ingestQueue: [ImportItem] = []         // 待转写队列（导入/录音/重试共用），按 maxIngestConcurrency 取活
-    private var ingestRunning = 0
+    private var ingestQueue: [ImportItem] = [] { didSet { reportBusy() } }         // 待转写队列（导入/录音/重试共用），按 maxIngestConcurrency 取活
+    private var ingestRunning = 0 { didSet { reportBusy() } }
+    /// 后台还有几件没做完的事（排队/转写/合并/识别说话人/摘要/重建索引）→ 告诉安装脚本别在这时退出 App。
+    private func reportBusy() {
+        BusyReporter.shared.setProcessing(ingestQueue.count + ingestRunning + identifyingIds.count + summarizingIds.count
+                                          + (merging ? 1 : 0) + (reindexing ? 1 : 0))
+    }
 
     var selected: RecordingSummary? { recordings.first { $0.id == selectedId } }
     var hasSpeakers: Bool { !speakers.isEmpty }
@@ -275,7 +285,7 @@ final class LibraryModel: ObservableObject {
             let known = ((try? Index(path: indexPath, dim: d))?.loadSpeakerRefs().map { $0.name } ?? []).sorted()
             await MainActor.run {
                 self.recordings = recs
-                self.folders = org.folders; self.assign = org.assign
+                self.folders = org.folders; self.assign = org.assign; self.orgMigrations = org.migrations
                 self.folderSuggestions = Self.folderStore.load()
                 self.loadCollapsed()
                 self.knownPeople = known
@@ -554,31 +564,82 @@ final class LibraryModel: ObservableObject {
 
     // MARK: 文件夹 + 检索
 
-    private func saveOrg() {
-        guard let vault = vaultURL() else { return }
-        try? LibraryStore.save(LibraryOrganization(folders: folders, assign: assign), vaultRoot: vault)
+    /// 文件夹 + 归属的整体视图：两级规则（建、移、删）都在 LibraryOrganization 里。
+    var org: LibraryOrganization {
+        get { LibraryOrganization(folders: folders, assign: assign, migrations: orgMigrations) }
+        set { folders = newValue.folders; assign = newValue.assign; orgMigrations = newValue.migrations }
     }
 
-    /// 分组后的录音库（按搜索过滤）：每个文件夹一组 + 末尾「未分类」。搜索时不受折叠影响。
-    struct Section: Identifiable { let id: String; let name: String; let folderId: String?; let recordings: [RecordingSummary] }
+    private func saveOrg() {
+        guard let vault = vaultURL() else { return }
+        try? LibraryStore.save(org, vaultRoot: vault)
+    }
+
+    /// 分组后的录音库（按搜索过滤）：每个文件夹一组（子文件夹紧跟上级）+ 末尾「未分类」。
+    /// 搜索时不受折叠影响，也不缩进：子文件夹显示「上级 / 名字」。
+    struct Section: Identifiable {
+        let id: String; let name: String; let folderId: String?; let recordings: [RecordingSummary]
+        var level = 0             // 1 = 子文件夹
+        var total = 0             // 含子文件夹的录音数
+        var hasChildren = false
+    }
     func sections() -> [Section] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        func match(_ r: RecordingSummary) -> Bool { q.isEmpty || r.title.lowercased().contains(q) }
+        let org = self.org
         let validFolderIds = Set(folders.map { $0.id })
+        var byFolder: [String: [RecordingSummary]] = [:]
+        for r in recordings where q.isEmpty || r.title.lowercased().contains(q) {
+            let fid = assign[r.id].flatMap { validFolderIds.contains($0) ? $0 : nil } ?? Self.unfiledKey
+            byFolder[fid, default: []].append(r)
+        }
         var out: [Section] = []
-        for f in folders {
-            let recs = recordings.filter { assign[$0.id] == f.id && match($0) }
-            if q.isEmpty || !recs.isEmpty { out.append(Section(id: f.id, name: f.name, folderId: f.id, recordings: recs)) }
+        for f in org.ordered() {
+            let recs = byFolder[f.id] ?? []
+            guard q.isEmpty else {
+                if !recs.isEmpty { out.append(Section(id: f.id, name: org.path(of: f), folderId: f.id, recordings: recs, total: recs.count)) }
+                continue
+            }
+            let parent = org.effectiveParent(of: f)
+            if let parent, collapsed.contains(parent) { continue }
+            let kids = org.children(of: f.id)
+            out.append(Section(id: f.id, name: f.name, folderId: f.id, recordings: recs, level: parent == nil ? 0 : 1,
+                               total: recs.count + kids.reduce(0) { $0 + (byFolder[$1.id]?.count ?? 0) }, hasChildren: !kids.isEmpty))
         }
-        let unfiled = recordings.filter { r in
-            let fid = assign[r.id]
-            return (fid == nil || !validFolderIds.contains(fid!)) && match(r)
-        }
+        let unfiled = byFolder[Self.unfiledKey] ?? []
         if q.isEmpty || !unfiled.isEmpty {
-            out.append(Section(id: Self.unfiledKey, name: folders.isEmpty ? "全部录音" : "未分类", folderId: nil, recordings: unfiled))
+            out.append(Section(id: Self.unfiledKey, name: folders.isEmpty ? "全部录音" : "未分类", folderId: nil, recordings: unfiled, total: unfiled.count))
         }
         return out
     }
+
+    /// 搜转录内容：停止输入片刻后在后台查本地索引（关键词，不联网）；整场要包含全部关键词，每场取命中词最多的一段，保持相关度顺序。
+    private func searchContent() {
+        searchTask?.cancel()
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { contentHits = []; searchingContent = false; return }
+        searchingContent = true
+        let indexPath = defaultIndexPath()
+        searchTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            let hits = await Task.detached(priority: .userInitiated) { () -> [SearchHit] in
+                guard FileManager.default.fileExists(atPath: indexPath.path) else { return [] }
+                do {
+                    return try Index(path: indexPath).keywordSearch(q, k: 400, filters: .init(sourceKind: "recording"))
+                } catch { AppLog.error("library-search", error); return [] }
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            let recs = Dictionary(self.recordings.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            let words = KeywordQuery(q).words
+            self.contentHits = Array(KeywordQuery.groupMatches(hits.map { ($0.recordingId, $0.text) }, words: words)
+                .compactMap { i, snippet -> ContentHit? in
+                    recs[hits[i].recordingId].map { ContentHit(rec: $0, start: hits[i].start, snippet: snippet, speaker: hits[i].personId) }
+                }.prefix(30))
+            self.searchingContent = false
+        }
+    }
+    func openContentHit(_ h: ContentHit) { openCitation(recId: h.rec.id, time: h.start) }
+
     func isCollapsed(_ key: String) -> Bool { query.isEmpty && collapsed.contains(key) }
     func toggleCollapse(_ key: String) {
         if collapsed.contains(key) { collapsed.remove(key) } else { collapsed.insert(key) }
@@ -590,7 +651,7 @@ final class LibraryModel: ObservableObject {
     private func saveCollapsed() { UserDefaults.standard.set(Array(collapsed), forKey: Self.collapsedKey) }
     private func loadCollapsed() { collapsed = Set((UserDefaults.standard.array(forKey: Self.collapsedKey) as? [String]) ?? []) }
 
-    func openNewFolder(moveRec: String? = nil) { pendingMoveRecId = moveRec; moveMenuFor = nil; folderEditor = FolderEditor(folderId: nil, name: "") }
+    func openNewFolder(moveRec: String? = nil, parentId: String? = nil) { pendingMoveRecId = moveRec; moveMenuFor = nil; folderEditor = FolderEditor(folderId: nil, name: "", parentId: parentId) }
     func openRenameFolder(_ id: String) { if let f = folders.first(where: { $0.id == id }) { folderEditor = FolderEditor(folderId: id, name: f.name) } }
     func openMoveMenu(_ id: String) { moveMenuFor = (moveMenuFor == id) ? nil : id }
     func closeMoveMenu() { moveMenuFor = nil }
@@ -598,21 +659,38 @@ final class LibraryModel: ObservableObject {
         guard let e = folderEditor else { return }
         let name = e.name.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { folderEditor = nil; pendingMoveRecId = nil; return }
-        if let id = e.folderId { folders = folders.map { $0.id == id ? LibraryFolder(id: id, name: name) : $0 } }
-        else {
-            let nf = LibraryFolder(id: "f\(Int(Date().timeIntervalSince1970 * 1000))", name: name)
-            folders.append(nf)
-            if let rid = pendingMoveRecId { assign[rid] = nf.id }   // 「新建文件夹…」后把这条移进去
+        if let id = e.folderId {
+            if let i = folders.firstIndex(where: { $0.id == id }) { folders[i].name = name }
+        } else {
+            var o = org
+            guard let nf = try? o.addFolder(name: name, parentId: e.parentId) else {
+                folderEditor = nil; pendingMoveRecId = nil; app?.toast("文件夹没建成：上级文件夹不存在或层级太深"); return
+            }
+            if let rid = pendingMoveRecId { o.assign[rid] = nf.id }   // 「新建文件夹…」后把这条移进去
+            org = o
+            if let pid = nf.parentId, collapsed.remove(pid) != nil { saveCollapsed() }   // 展开上级，让新建的看得见
         }
         pendingMoveRecId = nil; folderEditor = nil; saveOrg()
         app?.toast("文件夹已保存")
     }
     func confirmDeleteFolder() {
         guard let id = confirmDeleteFolderId else { return }
-        folders.removeAll { $0.id == id }
-        assign = assign.filter { $0.value != id }   // 其内录音回到未分类
+        var o = org
+        o.deleteFolder(id)   // 里面的录音和子文件夹移到上一级
+        org = o
         confirmDeleteFolderId = nil; saveOrg()
         app?.toast("文件夹已删除")
+    }
+    /// 这个文件夹可以移到哪些上级下面（最多两级；自己有子文件夹时不能再放进别人里面）。
+    func parentChoices(for id: String) -> [LibraryFolder] {
+        let o = org
+        return o.ordered().filter { $0.id != o.folder(id)?.parentId && (try? o.validateParent($0.id, for: id)) != nil }
+    }
+    func moveFolder(_ id: String, to parentId: String?) {
+        var o = org
+        do { try o.moveFolder(id, to: parentId) } catch { app?.toast("不能移到这里：文件夹最多两级"); return }
+        org = o; saveOrg()
+        app?.toast(parentId.flatMap { o.folder($0) }.map { "已移到「\($0.name)」里" } ?? "已移到最外层")
     }
     func move(_ recId: String, to folderId: String?) {
         if let folderId { assign[recId] = folderId } else { assign[recId] = nil }
@@ -654,7 +732,7 @@ final class LibraryModel: ObservableObject {
         return r
     }
     func folderSuggestionLabel(_ r: FolderSuggestionRecord) -> String {
-        if let id = r.folderId { return folders.first { $0.id == id }?.name ?? "" }
+        if let id = r.folderId { return org.folder(id).map { org.path(of: $0) } ?? "" }
         return r.newName ?? ""
     }
     func folderSuggestionIsNew(_ r: FolderSuggestionRecord) -> Bool { r.folderId == nil && r.newName != nil }
@@ -666,8 +744,9 @@ final class LibraryModel: ObservableObject {
             if let existing = folders.first(where: { $0.name.lowercased() == name.lowercased() }) {
                 folderId = existing.id
             } else {
-                let nf = LibraryFolder(id: "f\(Int(Date().timeIntervalSince1970 * 1000))", name: name)
-                folders.append(nf); folderId = nf.id
+                var o = org
+                folderId = (try? o.addFolder(name: name, parentId: nil))?.id
+                org = o
             }
         }
         if let folderId { assign[recId] = folderId; saveOrg() }

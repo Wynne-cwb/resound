@@ -390,7 +390,7 @@ struct OverlayHost: View {
         if let e = library.folderEditor {
             ModalScrim(pal: pal, onClose: { library.folderEditor = nil }) {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(e.folderId == nil ? "新建文件夹" : "重命名文件夹").font(.system(size: 16, weight: .bold)).foregroundStyle(pal.text)
+                    Text(e.folderId != nil ? "重命名文件夹" : e.parentId.flatMap { library.org.folder($0) }.map { "在「\($0.name)」里新建文件夹" } ?? "新建文件夹").font(.system(size: 16, weight: .bold)).foregroundStyle(pal.text)
                     TextField("文件夹名称，例如 工作 / 1:1", text: Binding(get: { library.folderEditor?.name ?? "" }, set: { library.folderEditor?.name = $0 }))
                         .textFieldStyle(.plain).font(.system(size: 14)).foregroundStyle(pal.text)
                         .padding(.horizontal, 13).frame(height: 40).background(pal.bg, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).stroke(pal.borderStrong, corner: 10)
@@ -407,7 +407,7 @@ struct OverlayHost: View {
             let name = library.folders.first { $0.id == id }?.name ?? ""
             ModalScrim(pal: pal, onClose: { library.confirmDeleteFolderId = nil }) {
                 confirmCard(title: "删除文件夹？",
-                            message: AttributedString("将删除文件夹 ") + AttributedString(name) + AttributedString("。里面的录音不会被删除，会回到「未分类」。"),
+                            message: AttributedString("将删除文件夹 ") + AttributedString(name) + AttributedString("。里面的录音和子文件夹不会被删除，会移到上一级。"),
                             confirm: "删除", onCancel: { library.confirmDeleteFolderId = nil }, onConfirm: { library.confirmDeleteFolder() })
             }
         }
