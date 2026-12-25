@@ -1,7 +1,7 @@
 # 当前状态 (STATE)
 
 > "现在的快照"。过时就改。细节/历史查 [DECISIONS.md](DECISIONS.md)。
-> 最近更新：2026-12-25（**Liquid Glass 改版已实施，已装到 /Applications，用户试用没问题，已 commit 到分支 `claude/fervent-elgamal-ba39e2`，未推送、未合 main**：新的侧栏 / 会议页 / 设置窗口 / 录音浮窗；去掉 Ask Resound、Documents、「向本场提问」和外部 MCP 接入，旧数据都保留；会议页右侧加日历和「补充说明」（`note.md`），摘要和 agent 都会读。界面卡顿已修，数字见 DECISIONS。**没验**：真实录音时的浮窗。**下一步**：合 main；下一场真实会议验收浮窗。回退用主仓库 `build/install/Resound.app`（12-24 的包）。细节见 DECISIONS 2026-12-25 第二条）
+> 最近更新：2026-12-25（**Liquid Glass 改版已实施，已装到 /Applications，用户试用没问题，已合 main 并推送**：新的侧栏 / 会议页 / 设置窗口 / 录音浮窗；去掉 Ask Resound、Documents、「向本场提问」和外部 MCP 接入，旧数据都保留；会议页右侧加日历和「补充说明」（`note.md`），摘要和 agent 都会读。界面卡顿已修，数字见 DECISIONS。**没验**：真实录音时的浮窗。**下一步**：下一场真实会议验收浮窗。回退用主仓库 `build/install/Resound.app`（12-24 的包）。细节见 DECISIONS 2026-12-25 第二条）
 > 最近更新：2026-12-24（**修词表误替换**：英文变体只换完整单词；恢复了 26 场被「org = O」改坏的转录、摘要和索引。细节见 DECISIONS 2026-12-24）
 > 最近更新：2026-12-24（**会议从 GuGu 迁回 Resound**：两级文件夹、关键词搜索（录音库也搜转录内容）、`scripts/install-app.sh`（录音中拒绝安装）。编译 + 117 项单测 + 迁移数据副本上的界面渲染通过，**未 commit**。细节见 DECISIONS 2026-12-24）
 > 最近更新：2026-12-23（**录音中的内存保护**改看真正可用的内存和 swap 读写，不再用 `memorystatus_level`；编译 + 单测，**没在真正内存不足的电脑上验证**。细节见 DECISIONS 2026-12-23）
