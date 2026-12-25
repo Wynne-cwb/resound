@@ -1,16 +1,11 @@
 import SwiftUI
 import ResoundCore
 
-/// 全窗范围的浮层：会议检测弹窗、各类模态、toast。挂在 RootView 顶层，覆盖侧栏+内容。
-struct OverlayHost: View {
-    @EnvironmentObject var app: AppModel
-    @EnvironmentObject var rec: RecordingController
-    @EnvironmentObject var library: LibraryModel
-    @EnvironmentObject var documents: DocumentsModel
-    @EnvironmentObject var settings: SettingsModel
-    @EnvironmentObject var chat: ChatVM
-    @EnvironmentObject var mcp: MCPModel
-    @Environment(\.palette) var pal
+/// 主窗口的弹窗：说话人、录音、文件夹、导入、合并。
+struct LibraryOverlays: View, ModalPieces {
+    @Environment(LibraryModel.self) private var library
+    @Environment(\.palette) private var pal
+    var modalPalette: Palette { pal }
 
     var body: some View {
         ZStack {
@@ -18,50 +13,9 @@ struct OverlayHost: View {
             renameRecModal
             deleteRecModal
             mergeRecModal
-            templateEditor
-            templateDeleteModal
-            vocabEditor
-            vocabDeleteModal
             importModal
             folderEditorModal
             folderDeleteModal
-            sessionRenameModal
-            sessionDeleteModal
-            if documents.importOpen { DocImportModal() }
-            if documents.linkPicker != nil { DocLinkPickerModal() }
-            docEditModal
-            docDeleteModal
-            MCPModalsHost()
-            toast
-        }
-        .animation(.easeOut(duration: 0.16), value: app.toastText)
-    }
-
-    // MARK: 对话（Ask 历史）
-
-    @ViewBuilder private var sessionRenameModal: some View {
-        if chat.renameSession != nil {
-            ModalScrim(pal: pal, onClose: { chat.renameSession = nil }) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("重命名对话").font(.system(size: 16, weight: .bold)).foregroundStyle(pal.text)
-                    TextField("对话名称", text: Binding(get: { chat.renameSession?.value ?? "" }, set: { chat.renameSession?.value = $0 }))
-                        .textFieldStyle(.plain).font(.system(size: 14)).foregroundStyle(pal.text)
-                        .padding(.horizontal, 13).frame(height: 40).background(pal.bg, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).stroke(pal.borderStrong, corner: 10)
-                        .padding(.top, 15).onSubmit { chat.saveRenameSession() }
-                    HStack(spacing: 9) { Spacer(); secondaryBtn("取消") { chat.renameSession = nil }; primaryBtn("保存") { chat.saveRenameSession() } }.padding(.top, 20)
-                }
-                .frame(width: 380)
-            }
-        }
-    }
-
-    @ViewBuilder private var sessionDeleteModal: some View {
-        if chat.confirmDeleteSessionId != nil {
-            ModalScrim(pal: pal, onClose: { chat.confirmDeleteSessionId = nil }) {
-                confirmCard(title: "删除这段对话？",
-                            message: AttributedString("对话记录会被永久删除，相关的录音和转录不受影响。"),
-                            confirm: "删除", onCancel: { chat.confirmDeleteSessionId = nil }, onConfirm: { chat.confirmDeleteSession() })
-            }
         }
     }
 
@@ -79,13 +33,13 @@ struct OverlayHost: View {
                         (Text("当前识别为 ").foregroundStyle(pal.text2) + Text(st.label).foregroundStyle(pal.text).fontWeight(.semibold) + Text(" 。如果认错了，输入正确的人名重新分配 —— 这只改这条录音的标注，").foregroundStyle(pal.text2) + Text("不会改动「\(st.label)」已记住的声音。").foregroundStyle(pal.text).fontWeight(.semibold))
                             .font(.system(size: 12.5)).lineSpacing(2).padding(.top, 6)
                     }
-                    TextField("输入真实人名，例如 张三", text: Binding(get: { library.renameSpeaker?.value ?? "" }, set: { library.renameSpeaker?.value = $0 }))
+                    PlainField("输入真实人名，例如 张三", text: Binding(get: { library.renameSpeaker?.value ?? "" }, set: { library.renameSpeaker?.value = $0 }))
                         .textFieldStyle(.plain).font(.system(size: 14)).foregroundStyle(pal.text)
                         .padding(.horizontal, 13).frame(height: 40).background(pal.bg, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).stroke(pal.borderStrong, corner: 10)
                         .padding(.top, 15).onSubmit { library.saveRenameSpeaker() }
                     peoplePicker(current: st.value)
                     HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: "person.crop.circle").font(.system(size: 16)).foregroundStyle(pal.accent)
+                        Image(systemName: "person.crop.circle").font(.system(size: 16)).foregroundStyle(pal.accentText)
                         (st.isAnon
                             ? (Text("这不只是改这一条录音。Resound 会记住 TA 的声音特征，").foregroundStyle(pal.text) + Text("以后的新录音里再出现同一个人，会被自动认出并标上真名。").foregroundStyle(pal.text).fontWeight(.semibold))
                             : (Text("把 TA 登记为一个**新的**说话人并记住声音，").foregroundStyle(pal.text) + Text("以后自动认出 —— 原来那个人的声纹完全不受影响。").foregroundStyle(pal.text).fontWeight(.semibold)))
@@ -117,7 +71,7 @@ struct OverlayHost: View {
             ModalScrim(pal: pal, onClose: { library.renameRec = nil }) {
                 VStack(alignment: .leading, spacing: 0) {
                     Text("重命名录音").font(.system(size: 16, weight: .bold)).foregroundStyle(pal.text)
-                    TextField("标题", text: Binding(get: { library.renameRec?.value ?? "" }, set: { library.renameRec?.value = $0 }))
+                    PlainField("标题", text: Binding(get: { library.renameRec?.value ?? "" }, set: { library.renameRec?.value = $0 }))
                         .textFieldStyle(.plain).font(.system(size: 14)).foregroundStyle(pal.text)
                         .padding(.horizontal, 13).frame(height: 40).background(pal.bg, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).stroke(pal.borderStrong, corner: 10)
                         .padding(.top, 15).onSubmit { library.saveRenameRec() }
@@ -162,7 +116,7 @@ struct OverlayHost: View {
                     .padding(12).background(pal.bg, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).stroke(pal.border, corner: 10).padding(.top, 7)
                     fieldLabel("合并后标题").padding(.top, 16)
                     ZStack(alignment: .trailing) {
-                        TextField("输入标题", text: Binding(get: { library.mergeSheet?.title ?? "" }, set: { library.mergeSheet?.title = $0 }))
+                        PlainField("输入标题", text: Binding(get: { library.mergeSheet?.title ?? "" }, set: { library.mergeSheet?.title = $0 }))
                             .textFieldStyle(.plain).font(.system(size: 14)).foregroundStyle(pal.text)
                             .padding(.horizontal, 13).frame(height: 40).background(pal.bg, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).stroke(pal.borderStrong, corner: 10)
                             .onSubmit { library.confirmMerge() }
@@ -184,6 +138,154 @@ struct OverlayHost: View {
         }
     }
 
+    // MARK: 导入
+
+    @ViewBuilder private var importModal: some View {
+        if library.importOpen {
+            ModalScrim(pal: pal, onClose: { library.cancelImport() }) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("导入录音文件").font(.system(size: 16, weight: .bold)).foregroundStyle(pal.text)
+                    Text("一次选择多个音频文件，Resound 会逐个本地转写、分离说话人并加入录音库。").font(.system(size: 12.5)).foregroundStyle(pal.text2).lineSpacing(2).padding(.top, 5)
+                    Button { library.pickFiles() } label: {
+                        VStack(spacing: 0) {
+                            Image(systemName: "square.and.arrow.up").font(.system(size: 28)).foregroundStyle(pal.accentText)
+                            Text("点击选择文件").font(.system(size: 13.5, weight: .semibold)).foregroundStyle(pal.text).padding(.top, 11)
+                            Text("支持 .m4a · .mp3 · .wav · .aac —— 可多选").font(.system(size: 11.5)).foregroundStyle(pal.text3).padding(.top, 4)
+                        }
+                        .frame(maxWidth: .infinity).padding(26)
+                        .background(pal.inset, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [5])).foregroundStyle(pal.borderStrong))
+                    }.buttonStyle(.plainHit).hoverCursor().padding(.top, 16)
+                    if !library.importItems.isEmpty {
+                        HStack {
+                            Text("已选 \(library.importItems.count) 个文件").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(pal.text2)
+                            Spacer()
+                            if !library.importing {
+                                Button { library.importItems = [] } label: {
+                                    Text("清空").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(pal.text3)
+                                }.buttonStyle(.plainHit).hoverCursor()
+                            }
+                        }.padding(.top, 16)
+                        // 少文件直接铺行、卡片贴合内容（避免被贪婪 ScrollView 撑满整屏）；多文件才套定高滚动。
+                        let rows = VStack(spacing: 7) { ForEach(library.importItems) { f in importRow(f) } }
+                        if library.importItems.count > 5 {
+                            ScrollView { rows }.frame(height: 300).padding(.top, 8)
+                        } else {
+                            rows.padding(.top, 8)
+                        }
+                    }
+                    HStack(spacing: 9) {
+                        Spacer()
+                        secondaryBtn("取消") { library.cancelImport() }
+                        if library.importing {
+                            HStack(spacing: 8) { Spinner(size: 13, color: .white); Text(importLabel).font(.system(size: 13, weight: .semibold)) }
+                                .foregroundStyle(.white).padding(.horizontal, 16).frame(height: 34).background(pal.accentFill.opacity(0.85), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        } else if !library.importItems.isEmpty {
+                            primaryBtn(importLabel) { library.startImport() }
+                        }
+                    }.padding(.top, 22)
+                }
+                .frame(width: 520)
+            }
+        }
+    }
+
+    private var importLabel: String {
+        let done = library.importItems.filter { $0.status == .done }.count
+        return library.importing ? "正在导入… \(done)/\(library.importItems.count)" : "导入 \(library.importItems.count) 个文件"
+    }
+
+    private func importRow(_ f: LibraryModel.ImportItem) -> some View {
+        let labels: [LibraryModel.ImportItem.Status: String] = [.queued: "等待中", .transcribing: "转写中…", .waitingNetwork: "等待网络…", .identifying: "识别说话人…", .done: "完成", .failed: "失败"]
+        let working = f.status == .transcribing || f.status == .waitingNetwork || f.status == .identifying
+        return HStack(spacing: 11) {
+            ZStack { RoundedRectangle(cornerRadius: 8, style: .continuous).fill(pal.accentSoft); WaveMark(pal: pal, height: 12) }.frame(width: 30, height: 30)
+            VStack(alignment: .leading, spacing: 2) { Text(f.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(pal.text).lineLimit(1) }
+            Spacer()
+            Text(labels[f.status] ?? "").font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(f.status == .done ? pal.ok : (working ? pal.accentText : (f.status == .failed ? pal.rec : pal.text3)))
+                .padding(.horizontal, 9).padding(.vertical, 3)
+                .background(f.status == .done ? pal.ok.opacity(0.12) : (working ? pal.accentSoft : pal.inset), in: Capsule())
+            if !library.importing && f.status == .queued {
+                Button { library.removeImport(f.id) } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(pal.text3).frame(width: 24, height: 24) }.buttonStyle(.plainHit).hoverCursor()
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10).card(pal, corner: 10, fill: pal.bg)
+    }
+
+    // MARK: 文件夹
+
+    @ViewBuilder private var folderEditorModal: some View {
+        if let e = library.folderEditor {
+            ModalScrim(pal: pal, onClose: { library.folderEditor = nil }) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(e.folderId != nil ? "重命名文件夹" : e.parentId.flatMap { library.org.folder($0) }.map { "在「\($0.name)」里新建文件夹" } ?? "新建文件夹").font(.system(size: 16, weight: .bold)).foregroundStyle(pal.text)
+                    PlainField("文件夹名称，例如 工作 / 1:1", text: Binding(get: { library.folderEditor?.name ?? "" }, set: { library.folderEditor?.name = $0 }))
+                        .textFieldStyle(.plain).font(.system(size: 14)).foregroundStyle(pal.text)
+                        .padding(.horizontal, 13).frame(height: 40).background(pal.bg, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).stroke(pal.borderStrong, corner: 10)
+                        .padding(.top, 15).onSubmit { library.saveFolder() }
+                    HStack(spacing: 9) { Spacer(); secondaryBtn("取消") { library.folderEditor = nil }; primaryBtn("保存") { library.saveFolder() } }.padding(.top, 20)
+                }
+                .frame(width: 380)
+            }
+        }
+    }
+
+    @ViewBuilder private var folderDeleteModal: some View {
+        if let id = library.confirmDeleteFolderId {
+            let name = library.folders.first { $0.id == id }?.name ?? ""
+            ModalScrim(pal: pal, onClose: { library.confirmDeleteFolderId = nil }) {
+                confirmCard(title: "删除文件夹？",
+                            message: AttributedString("将删除文件夹 ") + AttributedString(name) + AttributedString("。里面的录音和子文件夹不会被删除，会移到上一级。"),
+                            confirm: "删除", onCancel: { library.confirmDeleteFolderId = nil }, onConfirm: { library.confirmDeleteFolder() })
+            }
+        }
+    }
+
+    /// 已标注人名的可选列表（输入时模糊过滤；点选填入）。
+    @ViewBuilder private func peoplePicker(current: String) -> some View {
+        let matches = library.suggestedPeople(for: current)
+        if !matches.isEmpty {
+            VStack(alignment: .leading, spacing: 7) {
+                Text("已标注的人 · 点选直接填入").font(.system(size: 11, weight: .semibold)).foregroundStyle(pal.text3)
+                FlowLayout(spacing: 7) {
+                    ForEach(matches.prefix(16), id: \.self) { p in
+                        let sel = p == current
+                        Button { library.renameSpeaker?.value = p } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "person.fill").font(.system(size: 9))
+                                Text(p).font(.system(size: 12.5, weight: .medium))
+                            }
+                            .foregroundStyle(sel ? .white : pal.text)
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(sel ? pal.accentFill : pal.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .stroke(sel ? .clear : pal.border, corner: 8)
+                        }
+                        .buttonStyle(.plainHit).hoverCursor()
+                    }
+                }
+            }
+            .padding(.top, 12)
+        }
+    }
+}
+
+
+/// 设置窗口的弹窗：模板、词表。
+struct SettingsOverlays: View, ModalPieces {
+    @EnvironmentObject private var settings: SettingsModel
+    @Environment(\.palette) private var pal
+    var modalPalette: Palette { pal }
+
+    var body: some View {
+        ZStack {
+            templateEditor
+            templateDeleteModal
+            vocabEditor
+            vocabDeleteModal
+        }
+    }
+
     // MARK: 模板编辑
 
     @ViewBuilder private var templateEditor: some View {
@@ -192,7 +294,7 @@ struct OverlayHost: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(e.tplId == nil ? "新增模板" : "编辑模板").font(.system(size: 16, weight: .bold)).foregroundStyle(pal.text)
                     fieldLabel("名称").padding(.top, 18)
-                    TextField("例如 客户会议", text: Binding(get: { settings.editTpl?.name ?? "" }, set: { settings.editTpl?.name = $0 }))
+                    PlainField("例如 客户会议", text: Binding(get: { settings.editTpl?.name ?? "" }, set: { settings.editTpl?.name = $0 }))
                         .textFieldStyle(.plain).font(.system(size: 14)).foregroundStyle(pal.text)
                         .padding(.horizontal, 13).frame(height: 40).background(pal.bg, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).stroke(pal.borderStrong, corner: 10).padding(.top, 7)
                     fieldLabel("提示词").padding(.top, 16)
@@ -203,7 +305,7 @@ struct OverlayHost: View {
                         Text("插入占位符：").font(.system(size: 11.5)).foregroundStyle(pal.text2)
                         ForEach(settings.placeholders, id: \.self) { ph in
                             Button { settings.insertPlaceholder(ph) } label: {
-                                Text(ph).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(pal.accent)
+                                Text(ph).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(pal.accentText)
                                     .padding(.horizontal, 9).padding(.vertical, 3).background(pal.accentSoft, in: RoundedRectangle(cornerRadius: 7))
                             }.buttonStyle(.plainHit).hoverCursor()
                         }
@@ -220,7 +322,7 @@ struct OverlayHost: View {
     @ViewBuilder private var aiAssistBox: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Image(systemName: "sparkles").font(.system(size: 14, weight: .semibold)).foregroundStyle(pal.accent)
+                Image(systemName: "sparkles").font(.system(size: 14, weight: .semibold)).foregroundStyle(pal.accentText)
                 Text("AI 协助").font(.system(size: 12.5, weight: .bold)).foregroundStyle(pal.text)
                 Text("描述用途即可生成，或一键润色当前提示词").font(.system(size: 11.5)).foregroundStyle(pal.text2)
             }
@@ -236,14 +338,14 @@ struct OverlayHost: View {
                     }
                 }
             if settings.aiBusy {
-                HStack(spacing: 9) { Spinner(size: 14, color: pal.accent); Text("AI 正在撰写提示词…").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(pal.accent) }
+                HStack(spacing: 9) { Spinner(size: 14, color: pal.accent); Text("AI 正在撰写提示词…").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(pal.accentText) }
                     .frame(height: 36).padding(.top, 11)
             } else {
                 HStack(spacing: 8) {
                     Button { settings.aiAssist(.generate) } label: {
                         HStack(spacing: 6) { Image(systemName: "sparkles").font(.system(size: 12, weight: .semibold)); Text("生成提示词").font(.system(size: 12.5, weight: .semibold)) }
                             .foregroundStyle(.white).padding(.horizontal, 14).frame(height: 36)
-                            .background(pal.accent, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .background(pal.accentFill, in: Capsule(style: .continuous))
                     }.buttonStyle(.plainHit).hoverCursor()
                     Button { settings.aiAssist(.polish) } label: {
                         HStack(spacing: 6) { Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: 12, weight: .semibold)); Text("润色当前").font(.system(size: 12.5, weight: .semibold)) }
@@ -276,7 +378,7 @@ struct OverlayHost: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(e.vocabId == nil ? "新增词条" : "编辑词条").font(.system(size: 16, weight: .bold)).foregroundStyle(pal.text)
                     fieldLabel("规范词 · 必填").padding(.top, 18)
-                    TextField("正确写法，例如 Qwen3", text: Binding(get: { settings.editVocab?.canonical ?? "" }, set: { settings.editVocab?.canonical = $0 }))
+                    PlainField("正确写法，例如 Qwen3", text: Binding(get: { settings.editVocab?.canonical ?? "" }, set: { settings.editVocab?.canonical = $0 }))
                         .textFieldStyle(.plain).font(.system(size: 14, design: .monospaced)).foregroundStyle(pal.text)
                         .padding(.horizontal, 13).frame(height: 40).background(pal.bg, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).stroke(pal.borderStrong, corner: 10).padding(.top, 7)
                     fieldLabel("易错变体 · 选填").padding(.top, 16)
@@ -285,7 +387,7 @@ struct OverlayHost: View {
                         WrapVariants(variants: e.variants, pal: pal) { settings.removeVariant($0) }.padding(.top, 11)
                     }
                     HStack(spacing: 8) {
-                        TextField("输入一个易错写法，回车添加", text: Binding(get: { settings.editVocab?.draft ?? "" }, set: { settings.editVocab?.draft = $0 }))
+                        PlainField("输入一个易错写法，回车添加", text: Binding(get: { settings.editVocab?.draft ?? "" }, set: { settings.editVocab?.draft = $0 }))
                             .textFieldStyle(.plain).font(.system(size: 13.5)).foregroundStyle(pal.text)
                             .padding(.horizontal, 12).frame(height: 38).background(pal.bg, in: RoundedRectangle(cornerRadius: 9, style: .continuous)).stroke(pal.borderStrong, corner: 9)
                             .onSubmit { settings.addVariant() }
@@ -308,205 +410,37 @@ struct OverlayHost: View {
             }
         }
     }
+}
 
-    // MARK: 导入
-
-    @ViewBuilder private var importModal: some View {
-        if library.importOpen {
-            ModalScrim(pal: pal, onClose: { library.cancelImport() }) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("导入录音文件").font(.system(size: 16, weight: .bold)).foregroundStyle(pal.text)
-                    Text("一次选择多个音频文件，Resound 会逐个本地转写、分离说话人并加入录音库。").font(.system(size: 12.5)).foregroundStyle(pal.text2).lineSpacing(2).padding(.top, 5)
-                    Button { library.pickFiles() } label: {
-                        VStack(spacing: 0) {
-                            Image(systemName: "square.and.arrow.up").font(.system(size: 28)).foregroundStyle(pal.accent)
-                            Text("点击选择文件").font(.system(size: 13.5, weight: .semibold)).foregroundStyle(pal.text).padding(.top, 11)
-                            Text("支持 .m4a · .mp3 · .wav · .aac —— 可多选").font(.system(size: 11.5)).foregroundStyle(pal.text3).padding(.top, 4)
-                        }
-                        .frame(maxWidth: .infinity).padding(26)
-                        .background(pal.inset, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [5])).foregroundStyle(pal.borderStrong))
-                    }.buttonStyle(.plainHit).hoverCursor().padding(.top, 16)
-                    if !library.importItems.isEmpty {
-                        HStack {
-                            Text("已选 \(library.importItems.count) 个文件").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(pal.text2)
-                            Spacer()
-                            if !library.importing {
-                                Button { library.importItems = [] } label: {
-                                    Text("清空").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(pal.text3)
-                                }.buttonStyle(.plainHit).hoverCursor()
-                            }
-                        }.padding(.top, 16)
-                        // 少文件直接铺行、卡片贴合内容（避免被贪婪 ScrollView 撑满整屏）；多文件才套定高滚动。
-                        let rows = VStack(spacing: 7) { ForEach(library.importItems) { f in importRow(f) } }
-                        if library.importItems.count > 5 {
-                            ScrollView { rows }.frame(height: 300).padding(.top, 8)
-                        } else {
-                            rows.padding(.top, 8)
-                        }
-                    }
-                    HStack(spacing: 9) {
-                        Spacer()
-                        secondaryBtn("取消") { library.cancelImport() }
-                        if library.importing {
-                            HStack(spacing: 8) { Spinner(size: 13, color: .white); Text(importLabel).font(.system(size: 13, weight: .semibold)) }
-                                .foregroundStyle(.white).padding(.horizontal, 16).frame(height: 34).background(pal.accent.opacity(0.85), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        } else if !library.importItems.isEmpty {
-                            primaryBtn(importLabel) { library.startImport() }
-                        }
-                    }.padding(.top, 22)
-                }
-                .frame(width: 520)
-            }
-        }
-    }
-
-    private var importLabel: String {
-        let done = library.importItems.filter { $0.status == .done }.count
-        return library.importing ? "正在导入… \(done)/\(library.importItems.count)" : "导入 \(library.importItems.count) 个文件"
-    }
-
-    private func importRow(_ f: LibraryModel.ImportItem) -> some View {
-        let labels: [LibraryModel.ImportItem.Status: String] = [.queued: "等待中", .transcribing: "转写中…", .waitingNetwork: "等待网络…", .identifying: "识别说话人…", .done: "完成", .failed: "失败"]
-        let working = f.status == .transcribing || f.status == .waitingNetwork || f.status == .identifying
-        return HStack(spacing: 11) {
-            ZStack { RoundedRectangle(cornerRadius: 8, style: .continuous).fill(pal.accentSoft); WaveMark(pal: pal, height: 12) }.frame(width: 30, height: 30)
-            VStack(alignment: .leading, spacing: 2) { Text(f.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(pal.text).lineLimit(1) }
+/// 底部提示。主窗口和设置窗口各挂一个。
+struct ToastHost: View {
+    @EnvironmentObject private var app: AppModel
+    var body: some View {
+        let pal = app.palette
+        VStack {
             Spacer()
-            Text(labels[f.status] ?? "").font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(f.status == .done ? pal.ok : (working ? pal.accent : (f.status == .failed ? pal.rec : pal.text3)))
-                .padding(.horizontal, 9).padding(.vertical, 3)
-                .background(f.status == .done ? pal.ok.opacity(0.12) : (working ? pal.accentSoft : pal.inset), in: Capsule())
-            if !library.importing && f.status == .queued {
-                Button { library.removeImport(f.id) } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(pal.text3).frame(width: 24, height: 24) }.buttonStyle(.plainHit).hoverCursor()
+            if let t = app.toastText {
+                Text(t).font(.system(size: 13, weight: .medium)).foregroundStyle(pal.text)
+                    .lineLimit(3).multilineTextAlignment(.center)
+                    .padding(.horizontal, 20).padding(.vertical, 12)
+                    .glass(pal, in: RoundedRectangle(cornerRadius: 21, style: .continuous), tint: pal.panelTint)
+                    .frame(maxWidth: 560).padding(.bottom, 88)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 10).card(pal, corner: 10, fill: pal.bg)
+        .allowsHitTesting(false)
+        .animation(.easeOut(duration: 0.16), value: app.toastText)
     }
+}
 
-    // MARK: 文件夹
+// MARK: - 弹窗复用件
 
-    @ViewBuilder private var folderEditorModal: some View {
-        if let e = library.folderEditor {
-            ModalScrim(pal: pal, onClose: { library.folderEditor = nil }) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(e.folderId != nil ? "重命名文件夹" : e.parentId.flatMap { library.org.folder($0) }.map { "在「\($0.name)」里新建文件夹" } ?? "新建文件夹").font(.system(size: 16, weight: .bold)).foregroundStyle(pal.text)
-                    TextField("文件夹名称，例如 工作 / 1:1", text: Binding(get: { library.folderEditor?.name ?? "" }, set: { library.folderEditor?.name = $0 }))
-                        .textFieldStyle(.plain).font(.system(size: 14)).foregroundStyle(pal.text)
-                        .padding(.horizontal, 13).frame(height: 40).background(pal.bg, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).stroke(pal.borderStrong, corner: 10)
-                        .padding(.top, 15).onSubmit { library.saveFolder() }
-                    HStack(spacing: 9) { Spacer(); secondaryBtn("取消") { library.folderEditor = nil }; primaryBtn("保存") { library.saveFolder() } }.padding(.top, 20)
-                }
-                .frame(width: 380)
-            }
-        }
-    }
+@MainActor protocol ModalPieces { var modalPalette: Palette { get } }
 
-    @ViewBuilder private var folderDeleteModal: some View {
-        if let id = library.confirmDeleteFolderId {
-            let name = library.folders.first { $0.id == id }?.name ?? ""
-            ModalScrim(pal: pal, onClose: { library.confirmDeleteFolderId = nil }) {
-                confirmCard(title: "删除文件夹？",
-                            message: AttributedString("将删除文件夹 ") + AttributedString(name) + AttributedString("。里面的录音和子文件夹不会被删除，会移到上一级。"),
-                            confirm: "删除", onCancel: { library.confirmDeleteFolderId = nil }, onConfirm: { library.confirmDeleteFolder() })
-            }
-        }
-    }
+extension ModalPieces {
+    private var pal: Palette { modalPalette }
 
-    // MARK: 文档：编辑信息 / 删除确认
-
-    @ViewBuilder private var docEditModal: some View {
-        if documents.editState != nil {
-            ModalScrim(pal: pal, onClose: { documents.editState = nil }) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("编辑文档信息").font(.system(size: 16, weight: .bold)).foregroundStyle(pal.text)
-                    fieldLabel("标题").padding(.top, 18)
-                    TextField("文档标题", text: Binding(get: { documents.editState?.title ?? "" }, set: { documents.editState?.title = $0 }))
-                        .textFieldStyle(.plain).font(.system(size: 14)).foregroundStyle(pal.text)
-                        .padding(.horizontal, 13).frame(height: 40).background(pal.bg, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).stroke(pal.borderStrong, corner: 10).padding(.top, 7)
-                    fieldLabel("标签").padding(.top, 16)
-                    if let tags = documents.editState?.tags, !tags.isEmpty {
-                        FlowLayout(spacing: 7) { ForEach(tags, id: \.self) { docTagChip($0) { documents.removeEditTag($0) } } }.padding(.top, 8)
-                    }
-                    HStack(spacing: 8) {
-                        TextField("输入标签，回车添加", text: Binding(get: { documents.editState?.tagDraft ?? "" }, set: { documents.editState?.tagDraft = $0 }))
-                            .textFieldStyle(.plain).font(.system(size: 13.5)).foregroundStyle(pal.text)
-                            .padding(.horizontal, 12).frame(height: 38).background(pal.bg, in: RoundedRectangle(cornerRadius: 9, style: .continuous)).stroke(pal.borderStrong, corner: 9)
-                            .onSubmit { documents.addEditTag() }
-                        secondaryBtn("添加") { documents.addEditTag() }
-                    }.padding(.top, 8)
-                    HStack(spacing: 9) { Spacer(); secondaryBtn("取消") { documents.editState = nil }; primaryBtn("保存") { documents.saveEdit() } }.padding(.top, 22)
-                }
-                .frame(width: 440)
-            }
-        }
-    }
-
-    @ViewBuilder private var docDeleteModal: some View {
-        if let id = documents.deleteDocId {
-            let name = documents.documents.first { $0.id == id }?.title ?? "该文档"
-            ModalScrim(pal: pal, onClose: { documents.deleteDocId = nil }) {
-                confirmCard(title: "删除文档？",
-                            message: AttributedString(name) + AttributedString(" 及其索引将被永久删除，并从全局问答中移除。与它关联的录音不受影响。"),
-                            confirm: "删除", onCancel: { documents.deleteDocId = nil }, onConfirm: { documents.confirmDelete() })
-            }
-        }
-    }
-
-    func docTagChip(_ t: String, onRemove: @escaping (String) -> Void) -> some View {
-        HStack(spacing: 7) {
-            Text(t).font(.system(size: 12, weight: .semibold)).foregroundStyle(pal.doc)
-            Button { onRemove(t) } label: { Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(pal.doc).frame(width: 15, height: 15) }.buttonStyle(.plainHit).hoverCursor()
-        }
-        .padding(.leading, 11).padding(.trailing, 5).padding(.vertical, 4)
-        .background(pal.docSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
-    // MARK: toast
-
-    @ViewBuilder private var toast: some View {
-        if let t = app.toastText {
-            VStack { Spacer()
-                HStack(spacing: 9) { Image(systemName: "checkmark").font(.system(size: 13, weight: .bold)).foregroundStyle(pal.ok); Text(t).font(.system(size: 13, weight: .medium)) }
-                    .foregroundStyle(pal.toastText).padding(.horizontal, 18).padding(.vertical, 11)
-                    .background(pal.toastBg, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                    .shadow(color: .black.opacity(0.3), radius: 12, y: 6)
-                    .padding(.bottom, 26)
-            }
-            .transition(.move(edge: .bottom).combined(with: .opacity))
-        }
-    }
-
-    // MARK: 复用件
-
-    /// 已标注人名的可选列表（输入时模糊过滤；点选填入）。
-    @ViewBuilder private func peoplePicker(current: String) -> some View {
-        let matches = library.suggestedPeople(for: current)
-        if !matches.isEmpty {
-            VStack(alignment: .leading, spacing: 7) {
-                Text("已标注的人 · 点选直接填入").font(.system(size: 11, weight: .semibold)).foregroundStyle(pal.text3)
-                FlowLayout(spacing: 7) {
-                    ForEach(matches.prefix(16), id: \.self) { p in
-                        let sel = p == current
-                        Button { library.renameSpeaker?.value = p } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "person.fill").font(.system(size: 9))
-                                Text(p).font(.system(size: 12.5, weight: .medium))
-                            }
-                            .foregroundStyle(sel ? .white : pal.text)
-                            .padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(sel ? pal.accent : pal.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .stroke(sel ? .clear : pal.border, corner: 8)
-                        }
-                        .buttonStyle(.plainHit).hoverCursor()
-                    }
-                }
-            }
-            .padding(.top, 12)
-        }
-    }
-
-    @ViewBuilder private func confirmCard(title: String, message: AttributedString, confirm: String, onCancel: @escaping () -> Void, onConfirm: @escaping () -> Void) -> some View {
+    @ViewBuilder func confirmCard(title: String, message: AttributedString, confirm: String, onCancel: @escaping () -> Void, onConfirm: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(title).font(.system(size: 16, weight: .bold)).foregroundStyle(pal.text)
             Text(message).font(.system(size: 13)).foregroundStyle(pal.text2).lineSpacing(2).padding(.top, 8)
@@ -514,17 +448,17 @@ struct OverlayHost: View {
         }
         .frame(width: 380)
     }
-    private func fieldLabel(_ t: String) -> some View {
+    func fieldLabel(_ t: String) -> some View {
         Text(t.uppercased()).font(.system(size: 11, weight: .semibold)).tracking(0.4).foregroundStyle(pal.text3)
     }
-    private func primaryBtn(_ t: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Text(t).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).padding(.horizontal, 16).frame(height: 34).background(pal.accent, in: RoundedRectangle(cornerRadius: 9, style: .continuous)) }.buttonStyle(.plainHit).hoverCursor()
+    func primaryBtn(_ t: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Text(t).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).padding(.horizontal, 16).frame(height: 34).background(pal.accentFill, in: Capsule(style: .continuous)) }.buttonStyle(.plainHit).hoverCursor()
     }
-    private func secondaryBtn(_ t: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Text(t).font(.system(size: 13, weight: .semibold)).foregroundStyle(pal.text).padding(.horizontal, 16).frame(height: 34).background(pal.bg, in: RoundedRectangle(cornerRadius: 9, style: .continuous)).stroke(pal.borderStrong, corner: 9) }.buttonStyle(.plainHit).hoverCursor()
+    func secondaryBtn(_ t: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Text(t).font(.system(size: 13, weight: .semibold)).foregroundStyle(pal.text).padding(.horizontal, 16).frame(height: 34).background(pal.fill, in: Capsule(style: .continuous)).contentShape(Capsule(style: .continuous)) }.buttonStyle(.plainHit).hoverCursor()
     }
-    private func dangerBtn(_ t: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Text(t).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).padding(.horizontal, 16).frame(height: 34).background(pal.rec, in: RoundedRectangle(cornerRadius: 9, style: .continuous)) }.buttonStyle(.plainHit).hoverCursor()
+    func dangerBtn(_ t: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Text(t).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).padding(.horizontal, 16).frame(height: 34).background(pal.recFill, in: Capsule(style: .continuous)) }.buttonStyle(.plainHit).hoverCursor()
     }
 }
 
@@ -537,9 +471,8 @@ struct ModalScrim<Content: View>: View {
         ZStack {
             Color.black.opacity(0.32).ignoresSafeArea().onTapGesture(perform: onClose)
             content
-                .padding(22)
-                .background(pal.elev, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .stroke(pal.borderStrong, corner: 16)
+                .padding(24)
+                .glass(pal, in: RoundedRectangle(cornerRadius: 26, style: .continuous), tint: pal.bg.opacity(0.85))
         }
         .transition(.opacity)
     }

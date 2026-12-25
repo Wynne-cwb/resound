@@ -3,7 +3,7 @@ import MCP
 
 /// 模块 B：把 Resound 会议知识库作为 MCP 服务器（stdio）暴露给 coding agent（Claude Code / Codex）。
 /// 只读共享 index.sqlite + vault；被 agent 作为子进程拉起，GUI 开不开都不影响、零 IPC。
-/// 暴露**检索原语**（非高层 ask 黑盒）：search_meetings / get_recording / get_document / list_recordings。
+/// 暴露**检索原语**（非高层 ask 黑盒）：search_meetings / get_recording / list_recordings。
 ///
 /// 工具逻辑放在可独立调用的方法上（`searchMeetings`/`getRecording`/…），CallTool handler 与
 /// `mcp-selftest` 都走它们——后者免起真实传输即可无头验证。
@@ -23,8 +23,8 @@ public struct MCPServerRunner: Sendable {
             name: "resound",
             version: "0.1.0",
             instructions: """
-            Resound 是用户的个人会议知识库（录音转录 + 导入文档）。\
-            先用 search_meetings 找相关片段，再用 get_recording / get_document 取全文。\
+            Resound 是用户的个人会议知识库（录音转录、日历日程、用户写的补充说明）。\
+            先用 search_meetings 找相关片段，再用 get_recording 取全文。\
             list_recordings 可浏览全部会议。
             """,
             capabilities: .init(tools: .init(listChanged: false)))
@@ -70,7 +70,6 @@ public struct MCPServerRunner: Sendable {
         switch name {
         case "search_meetings":  return try await searchMeetings(a)
         case "get_recording":    return try await getRecording(a)
-        case "get_document":     return try await getDocument(a)
         case "list_recordings":  return try listRecordingsTool(a)
         default: throw MCPServerError.unknownTool(name)
         }
@@ -80,13 +79,12 @@ public struct MCPServerRunner: Sendable {
 
     static let toolList: [Tool] = [
         Tool(name: "search_meetings",
-             description: "在所有会议录音与导入文档里做混合检索，返回最相关的片段及出处。先用它定位，再用 get_recording/get_document 取全文。",
+             description: "在所有会议录音里做混合检索，返回最相关的片段及出处。has_note=true 的会议有用户写的补充说明。先用它定位，再用 get_recording 取全文。",
              inputSchema: [
                 "type": "object",
                 "properties": [
                     "query": ["type": "string", "description": "检索词或自然语言问题"],
                     "speaker": ["type": "string", "description": "可选：按说话人 person_id 过滤"],
-                    "source": ["type": "string", "description": "可选：限定来源", "enum": ["recording", "document"]],
                     "date_from": ["type": "string", "description": "可选：录音日期下界 yyyy-MM-dd"],
                     "date_to": ["type": "string", "description": "可选：录音日期上界 yyyy-MM-dd"],
                     "attendee": ["type": "string", "description": "可选：只看这位参会人（日程参会人名字/邮箱子串，不区分大小写）参加的会议录音"],
@@ -95,7 +93,7 @@ public struct MCPServerRunner: Sendable {
                 "required": ["query"],
              ]),
         Tool(name: "get_recording",
-             description: "按 id 取一场录音的全文（摘要 / 逐句转录 / 两者）；关联了日历日程的，开头附会议信息（组织者、参会人、议程描述、链接）。id 来自 search_meetings 或 list_recordings。",
+             description: "按 id 取一场录音的全文（摘要 / 逐句转录 / 两者）；关联了日历日程的，开头附会议信息（组织者、参会人、议程描述、链接）；用户写过补充说明的，也一并附上。id 来自 search_meetings 或 list_recordings。",
              inputSchema: [
                 "type": "object",
                 "properties": [
@@ -103,13 +101,6 @@ public struct MCPServerRunner: Sendable {
                     "include": ["type": "string", "description": "返回哪部分（默认 both）", "enum": ["transcript", "summary", "both"]],
                     "include_emails": ["type": "boolean", "description": "会议信息里是否附参会人邮箱（默认 false）"],
                 ],
-                "required": ["id"],
-             ]),
-        Tool(name: "get_document",
-             description: "按 id 取一篇导入文档的正文。外部来源（Notion/Jira 等）文档的内容多少受服务器「内容策略」约束。",
-             inputSchema: [
-                "type": "object",
-                "properties": ["id": ["type": "string", "description": "文档 id"]],
                 "required": ["id"],
              ]),
         Tool(name: "list_recordings",
@@ -135,7 +126,7 @@ public struct MCPServerRunner: Sendable {
         let topK = args["top_k"]?.intValue ?? 8
         var filters = Index.Filters()
         if let sp = args["speaker"]?.stringValue, !sp.isEmpty { filters.speakers = [sp] }
-        if let src = args["source"]?.stringValue, src == "recording" || src == "document" { filters.sourceKind = src }
+        filters.sourceKind = "recording"   // documents were removed as a feature; old ones stay in the index untouched
         let from = args["date_from"]?.stringValue
         let to = args["date_to"]?.stringValue
         if from != nil || to != nil {
@@ -148,33 +139,29 @@ public struct MCPServerRunner: Sendable {
             query: query, indexPath: indexPath, topK: attendee == nil ? topK : topK * 4, rerank: true, filters: filters)
         if let attendee {
             // Calendar data lives in the vault, not the index: over-fetch, then keep this person's meetings.
-            hits = Array(hits.filter { !$0.isDocument && Self.attended(calendars[$0.recordingId], attendee) }.prefix(topK))
+            hits = Array(hits.filter { Self.attended(calendars[$0.recordingId], attendee) }.prefix(topK))
         }
 
         // 录音命中补标题（一次批量查）。
-        let recIds = Array(Set(hits.filter { !$0.isDocument }.map { $0.recordingId }))
+        let recIds = Array(Set(hits.map { $0.recordingId }))
         var titleById: [String: String] = [:]
         if !recIds.isEmpty {
             let index = try Index(path: indexPath, dim: config.embeddingDim)
             for r in index.recordings(ids: recIds) { titleById[r.id] = r.title }
         }
+        let noted = recordingsWithNotes(recIds)
 
         let results: [[String: Any]] = hits.map { h in
             var o: [String: Any] = [
-                "type": h.isDocument ? "document" : "recording",
+                "id": h.recordingId,
+                "title": titleById[h.recordingId] ?? h.recordingId,
+                "time": "\(fmtTime(h.start))-\(fmtTime(h.end))",
                 "snippet": h.text,
             ]
-            if h.isDocument {
-                o["id"] = h.docId ?? ""
-                o["title"] = h.docTitle ?? h.docId ?? "未命名文档"
-            } else {
-                o["id"] = h.recordingId
-                o["title"] = titleById[h.recordingId] ?? h.recordingId
-                if let d = h.recordingDate { o["date"] = d }
-                if let p = h.personId { o["speaker"] = p }
-                o["time"] = "\(fmtTime(h.start))-\(fmtTime(h.end))"
-                if let c = calendars[h.recordingId] { o["meeting_title"] = c.event.title }
-            }
+            if let d = h.recordingDate { o["date"] = d }
+            if let p = h.personId { o["speaker"] = p }
+            if let c = calendars[h.recordingId] { o["meeting_title"] = c.event.title }
+            if noted.contains(h.recordingId) { o["has_note"] = true }
             return o
         }
         return jsonString(["count": results.count, "results": results])
@@ -191,6 +178,8 @@ public struct MCPServerRunner: Sendable {
         if let cal = CalendarLinker.load(dir: rec.dir) {
             parts.append(Self.renderMeeting(cal, emails: args["include_emails"]?.boolValue ?? false))
         }
+        let note = RecordingNote.load(dir: rec.dir).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !note.isEmpty { parts.append("## 补充说明（用户自己写的）\n\n\(note)") }
         if include != "transcript" {
             if let s = try? String(contentsOf: rec.dir.appendingPathComponent("summary.md"), encoding: .utf8),
                !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -199,23 +188,26 @@ public struct MCPServerRunner: Sendable {
         }
         if include != "summary" {
             if let t = loadTranscript(rec.transcriptURL) {
-                let body = t.segments.map { "[\(fmtTime($0.start))] \($0.text)" }.joined(separator: "\n")
+                let body = Self.renderTranscript(t, diarization: loadDiarization(rec.dir) ?? [])
                 parts.append("## 逐句转录\n\n\(body)")
             }
         }
         return parts.joined(separator: "\n\n")
     }
 
-    func getDocument(_ args: [String: Value]) throws -> String {
-        guard let id = args["id"]?.stringValue else { throw MCPServerError.badArgs("id 必填") }
-        let vault = try vaultURL()
-        guard let doc = listDocuments(vaultRoot: vault).first(where: { $0.id == id }) else {
-            throw MCPServerError.notFound("文档 \(id)")
+    /// 逐句转录：`[时间] 说话人：文本`；还没识别说话人的录音只有时间和文本。
+    static func renderTranscript(_ t: Transcript, diarization: [SpeakerSeg]) -> String {
+        let segs = t.segments.map { seg -> SpeakerSeg in
+            let mid = (seg.start + seg.end) / 2
+            let hit = diarization.first { $0.start <= mid && mid <= $0.end }
+                ?? diarization.min { abs(($0.start + $0.end) / 2 - mid) < abs(($1.start + $1.end) / 2 - mid) }
+            return SpeakerSeg(start: seg.start, end: seg.end, speaker: hit?.speaker ?? "?")
         }
-        let ext = parseExternalBlock(doc.dir)
-        let content = documentContent(doc.dir) ?? ""
-        let policy = MCPServerSettings.load().contentPolicy
-        return renderDocument(title: doc.title, content: content, external: ext, policy: policy)
+        // Same smoothing as the app's transcript, so an agent and the user see the same names.
+        let names = diarization.isEmpty ? segs : smoothSpeakerSegs(segs)
+        return zip(t.segments, names).map { seg, n in
+            "[\(fmtTime(seg.start))] \(n.speaker == "?" ? "" : n.speaker + "：")\(seg.text)"
+        }.joined(separator: "\n")
     }
 
     func listRecordingsTool(_ args: [String: Value]) throws -> String {
@@ -237,6 +229,7 @@ public struct MCPServerRunner: Sendable {
             var o: [String: Any] = ["id": rec.id, "title": rec.title, "date": String(rec.recordedAt.prefix(10)),
                                     "duration_sec": rec.durationSec]
             if let cal { o["meeting"] = Self.meetingJSON(cal, emails: emails) }
+            if RecordingNote.exists(dir: rec.dir) { o["has_note"] = true }
             return o
         }
         return jsonString(["count": out.count, "recordings": out])
@@ -250,6 +243,11 @@ public struct MCPServerRunner: Sendable {
         var out: [String: CalendarRecord] = [:]
         for r in listRecordings(vaultRoot: vault) { if let c = CalendarLinker.load(dir: r.dir) { out[r.id] = c } }
         return out
+    }
+
+    private func recordingsWithNotes(_ ids: [String]) -> Set<String> {
+        guard !ids.isEmpty, let vault = try? vaultURL() else { return [] }
+        return Set(listRecordings(vaultRoot: vault).filter { ids.contains($0.id) && RecordingNote.exists(dir: $0.dir) }.map(\.id))
     }
 
     static func attended(_ cal: CalendarRecord?, _ who: String) -> Bool {
@@ -288,20 +286,6 @@ public struct MCPServerRunner: Sendable {
     private func vaultURL() throws -> URL {
         guard let v = config.vaultPath, !v.isEmpty else { throw MCPServerError.noVault }
         return URL(fileURLWithPath: v)
-    }
-
-    /// 外部文档按内容策略裁剪；本地文档恒返回全文；form:link 恒只给链接。
-    func renderDocument(title: String, content: String, external: ExternalDocInfo?, policy: MCPContentPolicy) -> String {
-        guard let ext = external else { return "# \(title)\n\n\(content)" }          // 本地文档：全文
-        if ext.isLinkOnly { return "# \(title)\n\n链接：\(ext.url)\n（仅链接引用，无可检索正文）" }
-        switch policy {
-        case .full:    return "# \(title)\n\n\(content)\n\n来源：\(ext.url)"
-        case .link:    return "# \(title)\n\n链接：\(ext.url)\n（服务器内容策略=仅链接；用你自己接入的 MCP 取实时正文）"
-        case .summary:
-            let snip = String(content.prefix(600))
-            let more = content.count > 600 ? "…" : ""
-            return "# \(title)\n\n\(snip)\(more)\n\n来源：\(ext.url)\n（服务器内容策略=片段+链接；如需全文用你自己接入的 MCP 取）"
-        }
     }
 }
 

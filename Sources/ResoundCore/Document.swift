@@ -134,18 +134,6 @@ public func listDocuments(vaultRoot: URL) -> [DocumentSummary] {
         .sorted { $0.importedAt < $1.importedAt }
 }
 
-/// 反查关联到某录音的文档正文（生成纪要时把文档当背景用）。
-/// 事实源是各 document.yaml 的 links；读不到/空正文的文档跳过。按导入时间排序。
-public func linkedDocumentTexts(vaultRoot: URL, recordingId: String) -> [(title: String, text: String)] {
-    listDocuments(vaultRoot: vaultRoot)
-        .filter { $0.linkedRecordingIds.contains(recordingId) }
-        .compactMap { doc in
-            guard let text = documentContent(doc.dir),
-                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-            return (doc.title, text)
-        }
-}
-
 /// 递归找 documents/ 下所有含 document.yaml 的目录。
 public func findDocuments(_ vaultRoot: URL) -> [URL] {
     let root = vaultRoot.appendingPathComponent("documents")

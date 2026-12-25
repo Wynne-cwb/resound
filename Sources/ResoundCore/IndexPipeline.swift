@@ -301,19 +301,17 @@ public struct IndexPipeline {
             speakers = Array(Set(diar.map { $0.speaker })).filter { $0 != "?" }.sorted()
         }
         let tmpl = SummaryTemplateStore.template(id: templateId)
-        // 关联文档当背景：从 vault 反查本场关联的文档全文（P2）。无关联 / 无 vault 路径 → 空数组，行为同现状。
-        let refDocs = config.vaultPath.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
-            .map { linkedDocumentTexts(vaultRoot: $0, recordingId: manifest.id) } ?? []
-        if !refDocs.isEmpty { log("📎 纳入 \(refDocs.count) 篇关联文档作为背景") }
         let meeting = CalendarLinker.load(dir: recDir).map { buildMeetingBlock($0) } ?? ""
         if !meeting.isEmpty { log("📅 纳入关联日程作为背景") }
+        let notes = buildNoteBlock(RecordingNote.load(dir: recDir))
+        if !notes.isEmpty { log("✏️ 纳入补充说明作为背景") }
         log("📝 生成摘要（模板：\(tmpl.name)）…")
         let tSum = Date()
         let summary = try await Summarizer(chat: ChatClient(config: config, modelOverride: config.summaryModel, purpose: "summary"))
             .summarize(transcript: transcriptText,
                        meta: .init(title: manifest.title, recordedAt: manifest.recordedAt, speakers: speakers,
-                                   meeting: meeting),
-                       template: tmpl, referenceDocs: refDocs)
+                                   meeting: meeting, notes: notes),
+                       template: tmpl)
         log(String(format: "   ⏱ 摘要 LLM %.1fs（转录 %d 字 → 摘要 %d 字，单次调用）",
                    Date().timeIntervalSince(tSum), transcriptText.count, summary.count))
         try summary.data(using: .utf8)?.write(to: recDir.appendingPathComponent("summary.md"))
@@ -451,48 +449,6 @@ public struct IndexPipeline {
         let text = try await chat.complete(system: system,
             user: "\(histBlock)用户问题：\(question)\n\n\(blocks.joined(separator: "\n\n"))")
         return AnswerResult(text: text, plan: plan, hits: allHits, digestRecordings: [])
-    }
-
-    /// 「向本场提问」：检索严格限定在单条录音内 + 综合带引用。
-    /// 不走 QueryPlanner（单录音无需时间范围/digest 判定），直接 hybrid+rerank 后交 Synthesizer。
-    public func answerInRecording(question: String, recordingId: String, indexPath: URL,
-                                  topK: Int = 6, answerModel: String? = nil,
-                                  history: [ChatTurn] = []) async throws -> (text: String, hits: [SearchHit]) {
-        let chat = ChatClient(config: config, modelOverride: answerModel ?? config.answerModel, purpose: "answer")
-        // 检索用「借历史改写成可独立检索」的查询（追问如"那么时间线呢"才能命中）；综合仍用原问 + 全量历史。
-        let retrievalQuery = await condensedQuery(question, history: history)
-        // 单录音提问也纳入「关联文档」：scope = 本录音 chunk ∪ 关联文档 chunk（无关联时同以前，严格限本录音）。
-        let linkedDocIds = (try? Index(path: indexPath, dim: config.embeddingDim))
-            .map { $0.documentsLinked(toRecording: recordingId).map(\.id) } ?? []
-        let hits = try await search(query: retrievalQuery, indexPath: indexPath, topK: topK,
-                                    rerank: true,
-                                    filters: .init(recordingId: recordingId,
-                                                   linkedDocIds: linkedDocIds.isEmpty ? nil : linkedDocIds))
-        let text = try await Synthesizer(chat: chat).answer(query: question, hits: hits, history: history)
-        return (text, hits)
-    }
-
-    /// 把可能含指代的追问借对话历史改写成可独立检索的查询；无历史则原样返回。
-    /// 与全局 answer() 一致复用 QueryPlanner 的历史感知改写，只取其 query——
-    /// scope 已被 recordingId/docId 锁定，故忽略 plan 的 shape/filters，仅借它把"那么时间线呢"补全成完整查询。
-    private func condensedQuery(_ question: String, history: [ChatTurn]) async -> String {
-        guard !history.isEmpty else { return question }
-        let plan = await QueryPlanner(chat: ChatClient(config: config, modelOverride: config.rerankModel, purpose: "plan"))
-            .plan(question, history: history)
-        let q = plan.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return q.isEmpty ? question : q
-    }
-
-    /// 「向本文档提问」：检索严格限定在单篇文档内 + 综合带引用（answerInRecording 的文档镜像）。
-    public func answerInDocument(question: String, documentId: String, indexPath: URL,
-                                 topK: Int = 6, answerModel: String? = nil,
-                                 history: [ChatTurn] = []) async throws -> (text: String, hits: [SearchHit]) {
-        let chat = ChatClient(config: config, modelOverride: answerModel ?? config.answerModel, purpose: "answer")
-        let retrievalQuery = await condensedQuery(question, history: history)
-        let hits = try await search(query: retrievalQuery, indexPath: indexPath, topK: topK,
-                                    rerank: true, filters: .init(docId: documentId))
-        let text = try await Synthesizer(chat: chat).answer(query: question, hits: hits, history: history)
-        return (text, hits)
     }
 
     // MARK: digest / timeline 引擎（主题子集 + 混合数据源 + map-reduce）

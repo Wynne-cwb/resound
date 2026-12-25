@@ -140,7 +140,7 @@ struct LiveTranscriptSettings: View {
             Button { live.prepare() } label: {
                 Text(s.state == .failed ? "重试" : "准备").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.white)
                     .padding(.horizontal, 14).frame(height: 28)
-                    .background(pal.accent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .background(pal.accentFill, in: Capsule(style: .continuous))
             }.buttonStyle(.plainHit).hoverCursor()
         }
     }

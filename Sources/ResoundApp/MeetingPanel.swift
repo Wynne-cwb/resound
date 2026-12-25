@@ -82,7 +82,7 @@ final class MeetingPanelController {
             subtitle: isStop ? "停止录音并转写吗？"
                              : (title?.isEmpty == false ? title! : "现在开始录音吗？"),
             primaryTitle: isStop ? "停止录音" : "开始录音",
-            secondaryTitle: isStop ? "继续录音" : "取消",
+            secondaryTitle: isStop ? "继续录音" : "这次不录",
             isStop: isStop,
             onPrimary: { [weak recorder] in
                 isStop ? recorder?.confirmStopFromPrompt() : recorder?.startRecording(fromMeeting: true)
@@ -93,6 +93,7 @@ final class MeetingPanelController {
             .fixedSize()
             .padding(.init(top: 14, leading: 14, bottom: 14, trailing: 14))   // 扁平无阴影,仅留屏幕边距
         let host = NSHostingView(rootView: card)
+        panel.appearance = NSAppearance(named: app.isDark ? .darkAqua : .aqua)   // the glass follows the app theme, not the system
         host.layoutSubtreeIfNeeded()
         let size = host.fittingSize
         panel.setContentSize(size)
@@ -113,39 +114,32 @@ struct MeetingPopupCard: View {
     var headline: String = "会议已开始"
     var subtitle: String = "现在开始录音吗？"
     var primaryTitle: String = "开始录音"
-    var secondaryTitle: String = "取消"
+    var secondaryTitle: String = "这次不录"
     var isStop: Bool = false
     let onPrimary: () -> Void
     let onSecondary: () -> Void
 
-    private var primaryColor: Color { isStop ? pal.rec : pal.accent }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top, spacing: 13) {
-                SidebarLogo(pal: pal, size: 40)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(headline).font(.system(size: 16, weight: .bold)).foregroundStyle(pal.text)
-                    Text(subtitle).font(.system(size: 13)).foregroundStyle(pal.text2).lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                Image(systemName: isStop ? "stop.circle" : "bell").font(.system(size: 15, weight: .regular)).foregroundStyle(pal.text3)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(headline).font(.system(size: 13)).foregroundStyle(pal.text2)
+                Text(subtitle).font(.system(size: 16, weight: .semibold)).foregroundStyle(pal.text)
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
             }
-            HStack(spacing: 10) {
-                Button(action: onSecondary) {
-                    Text(secondaryTitle).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(pal.text)
-                        .frame(width: 100, height: 40)
-                        .background(pal.bg, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).stroke(pal.borderStrong, corner: 10)
-                }.buttonStyle(.plainHit).hoverCursor()
+            HStack(spacing: 8) {
                 Button(action: onPrimary) {
                     Text(primaryTitle).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(.white)
-                        .frame(maxWidth: .infinity).frame(height: 40)
-                        .background(primaryColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .frame(maxWidth: .infinity).frame(height: 38)
+                        .background(isStop ? pal.recFill : pal.accentFill, in: Capsule(style: .continuous))
+                }.buttonStyle(.plainHit).hoverCursor()
+                Button(action: onSecondary) {
+                    Text(secondaryTitle).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(pal.text)
+                        .frame(maxWidth: .infinity).frame(height: 38)
+                        .background(pal.fill, in: Capsule(style: .continuous)).contentShape(Capsule(style: .continuous))
                 }.buttonStyle(.plainHit).hoverCursor()
             }
         }
         .padding(18).frame(width: 320)
-        .background(pal.elev, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .stroke(pal.borderStrong, corner: 16)
+        .glass(pal, in: RoundedRectangle(cornerRadius: 26, style: .continuous), tint: pal.panelTint)
     }
 }

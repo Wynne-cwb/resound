@@ -122,6 +122,7 @@ final class RecBadgePanelController {
             .fixedSize()
             .padding(14)   // 透明留白：给药丸阴影留出空间，不被 panel 边缘裁切
         let host = NSHostingView(rootView: card)
+        panel.appearance = NSAppearance(named: app.isDark ? .darkAqua : .aqua)   // the glass follows the app theme, not the system
         // The content must not resize the window by itself: AppKit would grow it to the right, off the
         // screen, before fitToContent keeps the top-right corner. Below the priority at which a window
         // holds its size (500), above the one of `fittingSize` (50).
@@ -233,7 +234,7 @@ struct RecBadgeCard: View {
             RoundedRectangle(cornerRadius: 2, style: .continuous).fill(.white)
                 .frame(width: 8, height: 8)
                 .frame(width: 24, height: 24)
-                .background(pal.rec, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .background(pal.recFill, in: Circle())
         }
         .buttonStyle(.plainHit).hoverCursor().help("停止录音")
     }
@@ -246,8 +247,7 @@ struct RecBadgeCard: View {
             stopButton
         }
         .padding(.init(top: 6, leading: 13, bottom: 6, trailing: 7))
-        .background(pal.elev, in: Capsule(style: .continuous))
-        .overlay(Capsule(style: .continuous).strokeBorder(pal.borderStrong, lineWidth: 1))
+        .glass(pal, in: Capsule(style: .continuous), tint: pal.panelTint)
         .contentShape(Capsule(style: .continuous))
         // Whole pill drags the panel; a plain click on the stop button still goes to the button.
         .gesture(DragGesture(minimumDistance: 2)
@@ -266,7 +266,7 @@ struct RecBadgeCard: View {
                     Image(systemName: live.expanded ? "chevron.up" : "chevron.down")
                         .font(.system(size: 11, weight: .semibold)).foregroundStyle(pal.text2)
                         .frame(width: 24, height: 24)
-                        .background(pal.inset, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .background(pal.fill, in: Circle())
                 }
                 .buttonStyle(.plainHit).hoverCursor().help(live.expanded ? "收起实时转录" : "展开实时转录")
                 stopButton
@@ -279,9 +279,8 @@ struct RecBadgeCard: View {
         }
         .padding(.init(top: 6, leading: 13, bottom: 8, trailing: 7))
         .frame(width: size.value.width)
-        .background(pal.elev, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(pal.borderStrong, lineWidth: 1))
-        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .glass(pal, in: RoundedRectangle(cornerRadius: 22, style: .continuous), tint: pal.panelTint)
+        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .gesture(DragGesture(minimumDistance: 2)
             .onChanged(onDrag)
             .onEnded { _ in onDragEnd() })
@@ -295,7 +294,7 @@ struct RecBadgeCard: View {
         case .failed: return Text(LiveBarRow.failedText).foregroundColor(pal.warn)
         case .words(let text, let draft):
             let sep = text.isEmpty || draft.isEmpty ? "" : " "
-            return Text(text).foregroundColor(pal.text) + Text(sep + draft).foregroundColor(pal.text3)
+            return Text(text).foregroundColor(pal.text) + Text(sep + draft).foregroundColor(pal.text2)
         }
     }
 }

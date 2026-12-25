@@ -15,7 +15,7 @@ final class ProvidersModel: ObservableObject {
         var title: String { switch self { case .chat: return "对话模型"; case .embedding: return "向量模型"; case .transcribe: return "转写模型" } }
         var subtitle: String {
             switch self {
-            case .chat: return "问答、摘要、AI 校对都用它。必填。"
+            case .chat: return "摘要、AI 校对、检索重排都用它。必填。"
             case .embedding: return "把文稿切块向量化以供检索。必填。"
             case .transcribe: return "把录音转成文字。必填：推荐 MOSS 云端（转录+说话人一次产出），或配在线 whisper。"
             }

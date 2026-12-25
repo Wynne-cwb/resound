@@ -1,6 +1,7 @@
 # 当前状态 (STATE)
 
 > "现在的快照"。过时就改。细节/历史查 [DECISIONS.md](DECISIONS.md)。
+> 最近更新：2026-12-25（**Liquid Glass 改版已实施，已装到 /Applications，用户试用没问题，已 commit 到分支 `claude/fervent-elgamal-ba39e2`，未推送、未合 main**：新的侧栏 / 会议页 / 设置窗口 / 录音浮窗；去掉 Ask Resound、Documents、「向本场提问」和外部 MCP 接入，旧数据都保留；会议页右侧加日历和「补充说明」（`note.md`），摘要和 agent 都会读。界面卡顿已修，数字见 DECISIONS。**没验**：真实录音时的浮窗。**下一步**：合 main；下一场真实会议验收浮窗。回退用主仓库 `build/install/Resound.app`（12-24 的包）。细节见 DECISIONS 2026-12-25 第二条）
 > 最近更新：2026-12-24（**修词表误替换**：英文变体只换完整单词；恢复了 26 场被「org = O」改坏的转录、摘要和索引。细节见 DECISIONS 2026-12-24）
 > 最近更新：2026-12-24（**会议从 GuGu 迁回 Resound**：两级文件夹、关键词搜索（录音库也搜转录内容）、`scripts/install-app.sh`（录音中拒绝安装）。编译 + 117 项单测 + 迁移数据副本上的界面渲染通过，**未 commit**。细节见 DECISIONS 2026-12-24）
 > 最近更新：2026-12-23（**录音中的内存保护**改看真正可用的内存和 swap 读写，不再用 `memorystatus_level`；编译 + 单测，**没在真正内存不足的电脑上验证**。细节见 DECISIONS 2026-12-23）
@@ -63,8 +64,8 @@ CLI 全链路 + macOS App 已通且用户实测过（问答 / Meet 弹窗 / 录�
 
 - **检索/问答**：transcribe→繁简归一+glossary→AI 校对→切块→contextual→embed(qwen3-8b)→SQLite(FTS5+sqlite-vec)→RRF→LLM rerank→带引用+时间感知问答（QueryPlanner 抽时间范围/判 qa·digest）。CLI 全套。
 - **说话人识别**：弃盲聚类，走「ASR段合并≥4s窗→CAM++声纹(sherpa-onnx)→注册库双门匹配→真名，未匹中在线分堆成匿名」。平滑(`smoothSpeakerSegs`)清转场幽灵说话人并**持久化进 diarization.json**（转录/名册/摘要/Ask 一致）。CLI `speaker-identify` 批量修旧录音。
-- **App**：原生窗口(自绘顶栏)+MenuBarExtra 驻留；侧栏五页 Ask/Library/Documents/Templates/Settings；浅深双主题(赤陶橙)；Library(列表+文件夹+搜索+折叠+播放器+摘要/转录 Tab+⌘F 查找替换+说话人命名→声纹注册+导入)；Templates 卡片页(CRUD+AI 协助生成/润色提示词+设默认)；Ask(聊天历史+多轮上下文+引用)；Meet 检测→弹窗→双路录音→转录→自动索引+摘要闭环。
-- **摘要**：模板(通用/1-on-1/团队会/头脑风暴，存 App Support `summary-templates.json`)；占位符 `{date}{weekday}{title}{speakers}{transcript}`，缺 `{transcript}` 由 `summarize()` 运行时兜底补上（不限制用户 prompt）；system prompt 禁开场白/承接语。
+- **App**：主窗口 = 玻璃侧栏（搜索 + 两级文件夹 + 开始录音）+ 会议页（摘要 / 转录 + 播放条）+ 右侧信息栏（日历、补充说明）；设置是独立窗口（通用 / AI 服务 / 摘要模板 / Agent 接入 / 存储与同步 / 专有词表 / 权限）；MenuBarExtra 驻留；浅深双主题；Meet 检测→弹窗→双路录音→转录→自动索引+摘要闭环。App 里没有问答，问答走 MCP（`get_recording` 给齐日历、补充说明、摘要、带说话人的转录）。
+- **摘要**：模板(通用/1-on-1/团队会/头脑风暴，存 App Support `summary-templates.json`)；占位符 `{date}{weekday}{title}{speakers}{transcript}{meeting}{notes}`，缺 `{transcript}` 由 `summarize()` 运行时兜底补上（不限制用户 prompt）；system prompt 禁开场白/承接语。
 
 ## 🚨 三个事故已定位并修复（2026-07-02，App 已重建启动 19:58）
 

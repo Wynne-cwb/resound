@@ -70,7 +70,7 @@ struct CapabilityCard: View {
         let inner = HStack(spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 9, style: .continuous).fill(pal.accentSoft)
-                Image(systemName: capIcon).font(.system(size: 15, weight: .medium)).foregroundStyle(pal.accent)
+                Image(systemName: capIcon).font(.system(size: 15, weight: .medium)).foregroundStyle(pal.accentText)
             }.frame(width: 34, height: 34)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
@@ -176,7 +176,7 @@ struct CapabilityCard: View {
             HStack(spacing: 13) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 9, style: .continuous).fill(pal.accentSoft)
-                    Image(systemName: "person.wave.2").font(.system(size: 17)).foregroundStyle(pal.accent)
+                    Image(systemName: "person.wave.2").font(.system(size: 17)).foregroundStyle(pal.accentText)
                 }.frame(width: 34, height: 34)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("MOSS-Transcribe-Diarize").font(.system(size: 13, weight: .semibold, design: .monospaced)).foregroundStyle(pal.text)
@@ -225,7 +225,7 @@ struct CapabilityCard: View {
                     }
                     .font(.system(size: 12.5, weight: .bold)).foregroundStyle(.white)
                     .padding(.horizontal, 14).frame(height: 32)
-                    .background(pal.accent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .background(pal.accentFill, in: Capsule(style: .continuous))
                 }.buttonStyle(.plainHit).hoverCursor()
                 Text("会打开浏览器登录/注册 Modal（免费），然后自动部署并验证，全程约 5 分钟。")
                     .font(.system(size: 11)).foregroundStyle(pal.text3)
@@ -322,7 +322,7 @@ struct CapabilityCard: View {
                     if let url = preset?.keysURL, apiKey.isEmpty {
                         Link(destination: URL(string: url)!) {
                             HStack(spacing: 4) { Image(systemName: "arrow.up.right.square"); Text("获取 \(preset?.name ?? "") API Key") }
-                                .font(.system(size: 11.5, weight: .medium)).foregroundStyle(pal.accent)
+                                .font(.system(size: 11.5, weight: .medium)).foregroundStyle(pal.accentText)
                         }.buttonStyle(.plain).hoverCursor()
                     }
                 }
@@ -353,7 +353,7 @@ struct CapabilityCard: View {
                         Text("测试连接").font(.system(size: 12.5, weight: .semibold))
                     }
                     .foregroundStyle(.white).padding(.horizontal, 15).frame(height: 34)
-                    .background(pal.accent, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .background(pal.accentFill, in: Capsule(style: .continuous))
                 }
                 .buttonStyle(.plainHit).hoverCursor()
                 .disabled({ if case .running = state { return true } else { return false } }())
@@ -405,7 +405,7 @@ struct CapabilityCard: View {
                     HStack(spacing: 8) {
                         Text(it).font(.system(size: 13, design: mono ? .monospaced : .default)).foregroundStyle(pal.text)
                         Spacer(minLength: 0)
-                        if it == active { Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(pal.accent) }
+                        if it == active { Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(pal.accentText) }
                     }
                     .padding(.horizontal, 10).padding(.vertical, 7)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -468,7 +468,7 @@ struct ProvidersSection: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 14) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("AI 服务").font(.system(size: 17, weight: .bold)).foregroundStyle(pal.text)
+                    Text("AI 服务").font(.system(size: 24, weight: .bold)).foregroundStyle(pal.text)
                     Text("接入任意 OpenAI 兼容的服务。三种能力可分别配置，互不影响。")
                         .font(.system(size: 12.5)).foregroundStyle(pal.text2).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
                 }
@@ -493,7 +493,7 @@ struct ProvidersSection: View {
         Button(action: action) {
             HStack(spacing: 6) { Image(systemName: icon).font(.system(size: 11, weight: .semibold)); Text(text).font(.system(size: 12, weight: .semibold)) }
                 .foregroundStyle(pal.text).padding(.horizontal, 11).frame(height: 30)
-                .background(pal.bg, in: RoundedRectangle(cornerRadius: 8, style: .continuous)).stroke(pal.borderStrong, corner: 8)
+                .background(pal.fill, in: Capsule(style: .continuous)).contentShape(Capsule(style: .continuous))
         }.buttonStyle(.plainHit).hoverCursor()
     }
 }

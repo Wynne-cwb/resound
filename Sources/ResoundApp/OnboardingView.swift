@@ -43,7 +43,7 @@ struct OnboardingView: View {
                 BrandIcon(pal: pal, size: 44, bordered: true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("欢迎使用 Resound").font(.system(size: 22, weight: .bold)).foregroundStyle(pal.text)
-                    Text("你的本地会议 wiki：录音 → 转录 → 检索问答").font(.system(size: 13)).foregroundStyle(pal.text2)
+                    Text("你的本地会议 wiki：录音 → 转录 → 摘要，再交给 agent").font(.system(size: 13)).foregroundStyle(pal.text2)
                 }
             }
             Text("Resound 自己不带模型，请接入任意 OpenAI 兼容的 AI 服务。需要一个**对话模型**、一个**向量模型**和一个**转写后端**——可以来自同一个服务商，也可以分开。所有密钥只存在这台 Mac 上。")
@@ -62,7 +62,7 @@ struct OnboardingView: View {
                     Image(systemName: "arrow.right").font(.system(size: 12, weight: .bold))
                 }
                 .foregroundStyle(.white).padding(.horizontal, 20).frame(height: 40)
-                .background(canEnter ? pal.accent : pal.borderStrong, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(canEnter ? pal.accentFill : pal.borderStrong, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             .buttonStyle(.plainHit).hoverCursor().disabled(!canEnter)
         }
@@ -87,11 +87,11 @@ struct OnboardingView: View {
             HStack(spacing: 11) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 9, style: .continuous).fill(pal.accentSoft)
-                    Image(systemName: "folder").font(.system(size: 15)).foregroundStyle(pal.accent)
+                    Image(systemName: "folder").font(.system(size: 15)).foregroundStyle(pal.accentText)
                 }.frame(width: 34, height: 34)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("录音库位置").font(.system(size: 14, weight: .semibold)).foregroundStyle(pal.text)
-                    Text("录音、转录、文档都存在这个本地文件夹。选好后 Resound 会自动建好数据结构。")
+                    Text("录音、转录、补充说明都存在这个本地文件夹。选好后 Resound 会自动建好数据结构。")
                         .font(.system(size: 12)).foregroundStyle(pal.text2).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
@@ -104,7 +104,7 @@ struct OnboardingView: View {
                         .lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 8)
                     Button { app.chooseVault() } label: {
-                        Text("更换").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(pal.accent)
+                        Text("更换").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(pal.accentText)
                     }.buttonStyle(.plainHit).hoverCursor()
                 }
                 .padding(.horizontal, 12).frame(height: 38)
@@ -116,7 +116,7 @@ struct OnboardingView: View {
                         Text("选择文件夹…").font(.system(size: 13, weight: .semibold))
                     }
                     .foregroundStyle(.white).padding(.horizontal, 16).frame(height: 38)
-                    .background(pal.accent, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .background(pal.accentFill, in: Capsule(style: .continuous))
                 }.buttonStyle(.plainHit).hoverCursor()
             }
         }

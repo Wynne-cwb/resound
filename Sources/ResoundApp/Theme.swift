@@ -18,59 +18,57 @@ extension Color {
 
 // Equatable 是性能关键：Palette 作为 environment 值注入全树，SwiftUI 只有在它「可判等且不等」时
 // 才会让下游 @Environment(\.palette) 读者失效。非 Equatable 时 SwiftUI 保守地把每次注入都当变更 →
-// 侧栏折叠/toast/切页等任一 AppModel 变更都会每帧重建 Palette → 整棵树（含 Ask 的 Markdown）重渲染。
+// toast 等任一 AppModel 变更都会重建 Palette → 整棵树（含摘要 Markdown）重渲染。
 // 成员全是 Bool/Color（均 Equatable），编译器自动合成 == 即可。
 struct Palette: Equatable {
     let isDark: Bool
     let bg, sidebar, titlebar, elev, inset: Color
-    let text, text2, text3: Color
+    var text: Color
+    let text2, text3: Color
     let border, borderStrong: Color
-    let accent, accentSoft: Color
-    let doc, docSoft: Color
-    let rec, recSoft: Color
+    /// accent = 图形和高亮；accentText = 小字（对比度够）；accentFill = 上面放白字的按钮底色。
+    let accent, accentText, accentFill, accentSoft: Color
+    let rec, recFill, recSoft: Color
     let ok, warn, warnSoft, warnBorder: Color
     let hover: Color
+    /// fill = 玻璃上或正文里的浅底（输入框、次按钮）；selected = 分段切换里选中的那一格。
+    let fill, selected: Color
     let toastBg, toastText: Color
 
     static func make(dark: Bool) -> Palette {
         if dark {
             return Palette(
                 isDark: true,
-                bg: Color(hex: 0x1d1d20), sidebar: Color(hex: 0x252529), titlebar: Color(hex: 0x212125),
+                bg: Color(hex: 0x1b1b1e), sidebar: Color(hex: 0x252529), titlebar: Color(hex: 0x212125),
                 elev: Color(hex: 0x2a2a2f), inset: Color(hex: 0x303036),
-                text: Color(hex: 0xf3f3f5), text2: Color(hex: 0xa4a4ac), text3: Color(hex: 0x6e6e78),
+                text: Color(hex: 0xf3f3f5), text2: Color(hex: 0xb3b3bc), text3: Color(hex: 0x8e8e98),
                 border: Color(hex: 0xffffff, alpha: 0.08), borderStrong: Color(hex: 0xffffff, alpha: 0.15),
-                accent: Color(hex: 0xe3a35f), accentSoft: Color(hex: 0xe3a35f, alpha: 0.18),
-                doc: Color(hex: 0x7aa7e0), docSoft: Color(hex: 0x7aa7e0, alpha: 0.16),
-                rec: Color(hex: 0xff6b54), recSoft: Color(hex: 0xff6b54, alpha: 0.16),
+                accent: Color(hex: 0xf07a45), accentText: Color(hex: 0xffa67c), accentFill: Color(hex: 0xc44a1a),
+                accentSoft: Color(hex: 0xf07a45, alpha: 0.24),
+                rec: Color(hex: 0xff8a76), recFill: Color(hex: 0xc93a22), recSoft: Color(hex: 0xff6b54, alpha: 0.16),
                 ok: Color(hex: 0x4cc38a), warn: Color(hex: 0xe8b34a),
                 warnSoft: Color(hex: 0xe8b34a, alpha: 0.16), warnBorder: Color(hex: 0xe8b34a, alpha: 0.30),
                 hover: Color(hex: 0xffffff, alpha: 0.06),
+                fill: Color(hex: 0xffffff, alpha: 0.08), selected: Color(hex: 0xffffff, alpha: 0.20),
                 toastBg: Color(hex: 0x34343a), toastText: Color(hex: 0xf3f3f5))
         } else {
             return Palette(
                 isDark: false,
-                bg: Color(hex: 0xfcfcfb), sidebar: Color(hex: 0xf1f1ee), titlebar: Color(hex: 0xf6f6f4),
+                bg: Color(hex: 0xfdfdfd), sidebar: Color(hex: 0xf1f1ee), titlebar: Color(hex: 0xf6f6f4),
                 elev: Color(hex: 0xffffff), inset: Color(hex: 0xf3f3f0),
-                text: Color(hex: 0x1d1d1f), text2: Color(hex: 0x6b6b72), text3: Color(hex: 0x9c9ca3),
+                text: Color(hex: 0x1d1d1f), text2: Color(hex: 0x5d5d64), text3: Color(hex: 0x74747c),
                 border: Color(hex: 0x000000, alpha: 0.075), borderStrong: Color(hex: 0x000000, alpha: 0.13),
-                accent: Color(hex: 0xe85f2c), accentSoft: Color(hex: 0xe85f2c, alpha: 0.10),
-                doc: Color(hex: 0x3f72b8), docSoft: Color(hex: 0x3f72b8, alpha: 0.10),
-                rec: Color(hex: 0xdd4b35), recSoft: Color(hex: 0xdd4b35, alpha: 0.10),
-                ok: Color(hex: 0x2e9e6b), warn: Color(hex: 0xbf8a1e),
+                accent: Color(hex: 0xe85f2c), accentText: Color(hex: 0xb23f12), accentFill: Color(hex: 0xc44a1a),
+                accentSoft: Color(hex: 0xe85f2c, alpha: 0.13),
+                rec: Color(hex: 0xc93a22), recFill: Color(hex: 0xc93a22), recSoft: Color(hex: 0xdd4b35, alpha: 0.10),
+                ok: Color(hex: 0x2e9e6b), warn: Color(hex: 0x8f5f00),
                 warnSoft: Color(hex: 0xbf8a1e, alpha: 0.10), warnBorder: Color(hex: 0xbf8a1e, alpha: 0.25),
                 hover: Color(hex: 0x000000, alpha: 0.04),
+                fill: Color(hex: 0x000000, alpha: 0.05), selected: Color(hex: 0xffffff, alpha: 0.85),
                 toastBg: Color(hex: 0x26262b), toastText: Color(hex: 0xfafafa))
         }
     }
 
-    /// 全窗背景：呼应设计稿的对角径向辉光。
-    var wallpaper: LinearGradient {
-        LinearGradient(colors: isDark
-            ? [Color(hex: 0x2e3138), Color(hex: 0x1c1e23), Color(hex: 0x131419)]
-            : [Color(hex: 0xeef1f6), Color(hex: 0xdde2ea), Color(hex: 0xd2d8e1)],
-            startPoint: .topTrailing, endPoint: .bottomLeading)
-    }
 }
 
 private struct PaletteKey: EnvironmentKey {

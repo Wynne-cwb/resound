@@ -78,7 +78,7 @@ final class SettingsModel: ObservableObject {
     @Published var calendarBackfilling = false
 
     private static let defKey = "resound.defaultTemplate"
-    let placeholders = ["{date}", "{title}", "{speakers}", "{transcript}", "{documents}", "{meeting}"]
+    let placeholders = ["{date}", "{title}", "{speakers}", "{transcript}", "{meeting}", "{notes}"]
 
     init() {
         let d = UserDefaults.standard

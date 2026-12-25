@@ -69,7 +69,6 @@ let package = Package(
                 "ResoundCore",
                 .product(name: "Markdown", package: "swift-markdown"),
             ],
-            resources: [.copy("Resources/MCPIcons")],   // MCP 来源品牌图标（SVG，NSImage 原生渲染）
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(

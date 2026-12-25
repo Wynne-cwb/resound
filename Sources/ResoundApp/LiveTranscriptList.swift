@@ -74,8 +74,7 @@ struct LiveTranscriptList: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(pal.elev, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(pal.borderStrong, lineWidth: 1))
+        .glass(pal, in: RoundedRectangle(cornerRadius: 22, style: .continuous), tint: pal.panelTint)
         // A new recording starts at the newest line again.
         .onChange(of: live.transcript.startedAt) { _, _ in follow = true }
     }
@@ -103,7 +102,7 @@ struct LiveTranscriptList: View {
                             follow = false
                             heldFrom = 0
                         } label: {
-                            Text("显示更早的 \(earlier) 句").font(.system(size: 12)).foregroundStyle(pal.accent)
+                            Text("显示更早的 \(earlier) 句").font(.system(size: 12)).foregroundStyle(pal.accentText)
                                 .frame(maxWidth: .infinity).frame(height: 22)
                         }
                         .buttonStyle(.plainHit).hoverCursor()
@@ -139,7 +138,7 @@ struct LiveTranscriptList: View {
                             Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
                             Text("回到最新").font(.system(size: 12, weight: .medium))
                         }
-                        .foregroundStyle(pal.accent)
+                        .foregroundStyle(pal.accentText)
                         .padding(.horizontal, 10).frame(height: 22)
                         .background(pal.elev, in: Capsule(style: .continuous))
                         .overlay(Capsule(style: .continuous).strokeBorder(pal.borderStrong, lineWidth: 1))

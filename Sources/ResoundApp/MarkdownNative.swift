@@ -79,10 +79,10 @@ private func mdInlineOne(_ m: Markup, _ st: MDStyle, _ pal: Palette) -> Attribut
     case let sk as Strikethrough:
         var n = st; n.strike = true; return mdInline(Array(sk.children), n, pal)
     case let c as InlineCode:
-        var n = st; n.mono = true; n.size = st.size * 0.9; n.color = pal.accent; n.bg = pal.accentSoft
+        var n = st; n.mono = true; n.size = st.size * 0.9; n.color = pal.accentText; n.bg = pal.accentSoft
         return mdStyled(c.code, n)
     case let l as Markdown.Link:
-        var n = st; n.color = pal.accent
+        var n = st; n.color = pal.accentText
         if let d = l.destination, let u = URL(string: d) { n.link = u }
         return mdInline(Array(l.children), n, pal)
     case let img as Markdown.Image:
@@ -127,7 +127,7 @@ private struct MDBlock: View {
         let weight: Font.Weight = lv == 4 ? .semibold : .bold
         let top: CGFloat = [16, 16, 14, 12][lv - 1]
         let bottom: CGFloat = [10, 8, 6, 6][lv - 1]
-        let st = MDStyle(size: size, weight: weight, color: pal.accent)
+        let st = MDStyle(size: size, weight: weight, color: pal.accentText)
         return SwiftUI.Text(mdInline(Array(h.children), st, pal))
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -179,11 +179,9 @@ private struct MDBlock: View {
 // 引用块内文字用 text2 色：复制一份调色板、把 text 调成 text2。
 private extension Palette {
     var quoteToned: Palette {
-        Palette(isDark: isDark, bg: bg, sidebar: sidebar, titlebar: titlebar, elev: elev, inset: inset,
-                       text: text2, text2: text2, text3: text3, border: border, borderStrong: borderStrong,
-                       accent: accent, accentSoft: accentSoft, doc: doc, docSoft: docSoft, rec: rec, recSoft: recSoft,
-                       ok: ok, warn: warn, warnSoft: warnSoft, warnBorder: warnBorder, hover: hover,
-                       toastBg: toastBg, toastText: toastText)
+        var p = self
+        p.text = text2
+        return p
     }
 }
 

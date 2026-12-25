@@ -82,6 +82,7 @@ resound-vault/
 │           ├── transcript.json       # 词级时间戳转录（昂贵可修正）
 │           ├── diarization.json      # 说话人时间分段（昂贵可修正）
 │           ├── calendar.json         # 〔可选〕关联的日历日程快照（标题/参会人/描述/链接，见 §3.10）
+│           ├── note.md               # 〔可选〕用户写的补充说明（纯 markdown，见 §3.11）
 │           └── labels.json           # spk_N → person_id 映射（用户确认，最珍贵的事实）
 ├── notes/
 │   └── 2026-06-18-架构讨论.md         # 自由 markdown 笔记（带 frontmatter）
@@ -306,6 +307,15 @@ links: [recording:2026-06-18-1430-standup]   # 关联录音（与 notes 同款 r
 - 参会人已滤掉会议室/设备资源；**含同事邮箱**，会随 vault 一起 git 推送（用户 2026-11-03 确认可以）。MCP 对外默认只给名字。
 - 删掉本文件 + `recording.yaml` 的 `meet_code` 行 = 完全撤销关联；老代码不读它，零兼容风险。
 - 匹配细则（会议码优先；时间兜底用「停录时刻 − 时长」区间、标题/录音 id 里的原标题、已命名说话人是否都在邀请里）见 [设计文档](superpowers/specs/2026-11-03-calendar-link-design.md)。
+
+### 3.11 `note.md`（补充说明）
+
+用户在会议右侧写的自由文本（UTF-8 markdown，没有 frontmatter）：转录里没有的背景、决定的原因、链接、要 agent 注意什么。
+
+- **事实源**，只由用户写；App 不会自动改内容。写成空白 = 删掉文件，所以「有这个文件」就是「写过」。
+- 生成摘要时作为背景给模型（模板占位符 `{notes}`，不写也自动纳入）；MCP `get_recording` 作为「补充说明」一节返回，`list_recordings` / `search_meetings` 用 `has_note` 标出。
+- 不进检索索引：改它不需要重建索引。
+- 合并录音时，按时间顺序把各场的 `note.md` 拼到新录音里，每段前面带原会议标题。
 
 ---
 

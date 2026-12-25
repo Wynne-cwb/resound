@@ -412,6 +412,14 @@ public enum CalendarLinker {
         return Resolution(recordingId: m.id, title: m.title, start: iv.start, end: iv.end, meetCode: code, match: match)
     }
 
+    /// 手动选择用：录音前后 12 小时内的日程，离录音时间近的在前。录音时刻未知则为空。
+    public static func candidates(dir: URL, calendar: SystemCalendar, limit: Int = 12) -> [CalendarEvent] {
+        guard let m = try? parseManifest(dir.appendingPathComponent("recording.yaml")),
+              let iv = interval(recordedAt: m.recordedAt, durationSec: m.durationSec, id: m.id) else { return [] }
+        let events = calendar.events(from: iv.start.addingTimeInterval(-43_200), to: iv.end.addingTimeInterval(43_200))
+        return Array(events.sorted { abs($0.start.timeIntervalSince(iv.start)) < abs($1.start.timeIntervalSince(iv.start)) }.prefix(limit))
+    }
+
     /// 落盘：calendar.json + meet_code；标题仍是默认名时改成日程标题。返回是否改了标题。
     @discardableResult
     public static func apply(_ event: CalendarEvent, method: String, dir: URL, meetCode: String?) throws -> Bool {

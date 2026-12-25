@@ -1,36 +1,19 @@
 import SwiftUI
+import Observation
 import AVFoundation
 import AppKit
 import ResoundCore
 
 /// 录音库的全部状态（数据 / 播放器 / 摘要 / 说话人 / 各类弹窗）。App 级共享，便于在全窗范围渲染模态。
-@MainActor
-final class LibraryModel: ObservableObject {
-    weak var app: AppModel?
+///
+/// `@Observable`（不是 `ObservableObject`）是性能关键：视图只在**自己读过的那几个属性**变化时重算。
+/// 原来约 60 个 `@Published` 共用一个 objectWillChange，任何一个变化（悬停、播放、识别进度…）都会重算整个
+/// 录音库页面，全展开时每次 22–44 ms（2026-12-25 实测）。不需要触发界面的内部状态一律 `@ObservationIgnored`。
+@MainActor @Observable
+final class LibraryModel {
+    @ObservationIgnored weak var app: AppModel?
 
-    enum DetailTab { case summary, transcript, ask }
-
-    /// 「向本场提问」的一条消息（绑定当前录音；持久化见 [RecAskStore]）。
-    struct RecAskMsg: Identifiable, Equatable {
-        enum Phase: Equatable { case searching, thinking, answering, done, empty }
-        let id: UUID
-        let isUser: Bool
-        var full: String
-        var revealed: Int
-        var phase: Phase
-        var cites: [RecCite]
-        let ts: Date
-    }
-    struct RecCite: Identifiable, Equatable {
-        let id = UUID()
-        let speaker: String
-        let time: Double        // 片段起点秒（文档引用忽略）
-        let snippet: String
-        // 关联文档来源：docId 非空 = 文档引用（渲染成文档卡、点击跳 Documents），否则本录音片段。
-        var docId: String? = nil
-        var docTitle: String? = nil
-        var isDoc: Bool { docId != nil }
-    }
+    enum DetailTab { case summary, transcript }
 
     /// id 用转录段自身的稳定 id（transcript.json 的 segment id），不再每次载入用新 UUID——
     /// 否则重载/识别完成后所有行身份全变 → SwiftUI 全量重建、丢滚动位置。Equatable 让 SwiftUI 能跳过未变的行。
@@ -86,6 +69,7 @@ final class LibraryModel: ObservableObject {
         var status: Status
         var error: String? = nil        // 失败原因（供 UI 显示 + 重试前清空）
         var source: String = "import"   // "import"（用户文件，原处可重导）/ "meeting"（录音，url 是收尾后的混音）
+        var note: String? = nil         // 入库时一并写进去的补充说明（合并录音时由各场拼成）
         var title: String? = nil        // 入库标题：录音带会议名（否则重试会落回文件名 id）；导入留 nil 用 defaultTitle
         var meetCode: String? = nil     // 会议录音的 Meet 会议码：入库后精确关联日历日程（sidecar `.meet` 跨重启保留）
         /// 会议录音分轨（已与 url 混音同轴）：给了就分开转录再合并（dual-track spec）。
@@ -99,101 +83,102 @@ final class LibraryModel: ObservableObject {
     }
 
     // data
-    @Published var recordings: [RecordingSummary] = [] { didSet { recordingCount = recordings.count } }
-    /// 侧栏角标用的录音数。启动时由 `prefetchCount()` 轻量后台统计先填上（不等进 Library 全量加载）；
-    /// 全量加载/增删后由 recordings.didSet 同步为权威值。
-    @Published private(set) var recordingCount = 0
-    @Published var selectedId: String?
-    @Published var lines: [Line] = [] { didSet { matchCountCache.removeAll() } }   // 内容变 → 失效查找计数缓存
-    @Published var blocks: [Block] = []        // lines 按连续同人合并后的段落块（中间结构）
-    @Published var flatLines: [FlatLine] = []  // 拍平后的逐句转录行（渲染用，单层 LazyVStack）
-    @Published var speakers: [SpeakerStat] = []
-    @Published var loadError: String?
-    @Published var loadingDetail = false   // 正在后台载入该条录音详情（转录/摘要/名册）
-    @Published private(set) var knownPeople: [String] = []   // 已注册声纹的人名（命名时可选）
+    var recordings: [RecordingSummary] = []
+    var selectedId: String?
+    var lines: [Line] = [] { didSet { matchCountCache.removeAll() } }   // 内容变 → 失效查找计数缓存
+    var blocks: [Block] = []        // lines 按连续同人合并后的段落块（中间结构）
+    var flatLines: [FlatLine] = []  // 拍平后的逐句转录行（渲染用，单层 LazyVStack）
+    var speakers: [SpeakerStat] = []
+    var loadError: String?
+    var loadingDetail = false   // 正在后台载入该条录音详情（转录/摘要/名册）
+    private(set) var knownPeople: [String] = []   // 已注册声纹的人名（命名时可选）
     private var knownNames: Set<String> { Set(knownPeople) }
 
     // player
-    @Published var isPlaying = false
-    @Published var decodingAudio = false    // 首次播放正在后台解码音频（播放键转圈）
-    let playhead = Playhead()                // 高频 currentTime 单独发布（见上）
-    /// currentTime 代理到 playhead.time：内部代码照常读写，但**不再触发 LibraryModel 的 objectWillChange**，
+    var isPlaying = false
+    static let playbackRates: [Float] = [1, 1.25, 1.5, 2]
+    var playbackRate: Float = 1
+    var decodingAudio = false    // 首次播放正在后台解码音频（播放键转圈）
+    @ObservationIgnored let playhead = Playhead()                // 高频 currentTime 单独发布（见上）
+    /// currentTime 代理到 playhead.time：内部代码照常读写，
     /// 因此播放时不会每秒 4 次重算整个详情页/转录列表（只有观察 playhead 的播放条会刷新）。
     var currentTime: Double { get { playhead.time } set { playhead.time = newValue } }
-    @Published var activeLineID: Int?        // 当前播放头所在的转录行（仅跨行时跳变 → 转录列表很少重绘）
-    @Published var duration: Double = 0
-    private var player: AVAudioPlayer?
-    private var timer: Timer?
-    private var scrubbing = false
-    private var diarSpans: [SpeakerSeg] = []
-    private var stopAt: Double?              // 试听片段时的自动停点
-    @Published var samplingSpeaker: String?  // 正在试听哪个说话人
+    var activeLineID: Int?        // 当前播放头所在的转录行（仅跨行时跳变 → 转录列表很少重绘）
+    var duration: Double = 0
+    @ObservationIgnored private var player: AVAudioPlayer?
+    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var scrubbing = false
+    @ObservationIgnored private var diarSpans: [SpeakerSeg] = []
+    @ObservationIgnored private var stopAt: Double?              // 试听片段时的自动停点
+    var samplingSpeaker: String?  // 正在试听哪个说话人
 
     // detail
-    @Published var tab: DetailTab = .summary
+    var tab: DetailTab = .summary
 
-    // 「向本场提问」：按 recId 分桶的对话（切录音/重启都各自保留）
-    @Published var recChats: [String: [RecAskMsg]] = [:]
-    @Published var recAskBusy = false
-    @Published var recCiteOpen: Set<UUID> = []
-    private let recStore = RecAskStore()
-    private var recReveal: Timer?
-    /// 当前选中录音的本场对话。
-    var recMsgs: [RecAskMsg] { selectedId.flatMap { recChats[$0] } ?? [] }
-    @Published var scrollToLine: Int?       // 引用跳转：详情载入后要滚动定位到的转录行（段 id）
-    private var pendingCiteTime: Double?     // 引用带的时间点，等详情后台载入完再定位
-    @Published var analyzingId: String?     // 正在识别说话人的录音 id（仅该条显示 loading，不影响其他）
+    var scrollToLine: Int?       // 引用跳转：详情载入后要滚动定位到的转录行（段 id）
+    @ObservationIgnored private var pendingCiteTime: Double?     // 引用带的时间点，等详情后台载入完再定位
+    var analyzingId: String?     // 正在识别说话人的录音 id（仅该条显示 loading，不影响其他）
     var analyzing: Bool { analyzingId != nil && analyzingId == selectedId }
-    @Published var identifyingIds: Set<String> = [] { didSet { reportBusy() } }   // 导入后台正在识别说话人(+摘要)的录音 id（可多条排队）
+    var identifyingIds: Set<String> = [] { didSet { reportBusy() } }   // 导入后台正在识别说话人(+摘要)的录音 id（可多条排队）
     var identifyingSelected: Bool { selectedId.map { identifyingIds.contains($0) } ?? false }
-    private var speakerQueue: [RecordingSummary] = []  // 后台说话人识别串行队列（避免多条同时跑 Sortformer 抢 ANE）
-    private var speakerWorking = false
-    @Published var namingInProgress: String?   // 正在保存/注册声纹的说话人标签
-    @Published var summaryText: String? { didSet { matchCountCache.removeAll() } }
-    @Published var summaryTemplateId: String?
-    @Published var summarizingIds: Set<String> = [] { didSet { reportBusy() } }   // 正在生成摘要的录音 id（可并发多条，各自显示 loading）
+    @ObservationIgnored private var speakerQueue: [RecordingSummary] = []  // 后台说话人识别串行队列（避免多条同时跑 Sortformer 抢 ANE）
+    @ObservationIgnored private var speakerWorking = false
+    var namingInProgress: String?   // 正在保存/注册声纹的说话人标签
+    var summaryText: String? { didSet { matchCountCache.removeAll() } }
+    var summaryTemplateId: String?
+    var summarizingIds: Set<String> = [] { didSet { reportBusy() } }   // 正在生成摘要的录音 id（可并发多条，各自显示 loading）
     var summarizing: Bool { selectedId.map { summarizingIds.contains($0) } ?? false }
-    @Published var chosenTemplateId: String?
-    @Published var tplMenuOpen = false
+    var chosenTemplateId: String?
+
+    // 会议信息栏：关联的日程 + 补充说明
+    var calendar: CalendarRecord?
+    /// 日程候选（点「选择日程…」后查系统日历）；nil = 还没查。
+    var calendarChoices: [CalendarEvent]?
+    enum NoteState { case idle, saving, saved, failed }
+    var noteText = ""
+    var noteState: NoteState = .idle
+    @ObservationIgnored private var noteRec: RecordingSummary?      // noteText 属于哪条录音
+    @ObservationIgnored private var noteDirty = false
+    @ObservationIgnored private var noteSaveTask: Task<Void, Never>?
+    @ObservationIgnored private var notePushTask: Task<Void, Never>?
 
     // 文件夹组织 + 录音库检索
-    @Published var query = "" { didSet { if query != oldValue { searchContent() } } }   // 录音库搜索（标题 + 转录内容）
-    @Published var contentHits: [ContentHit] = []    // 转录里提到搜索词的录音（每条录音取最相关的一段）
-    @Published var searchingContent = false
+    var query = "" { didSet { if query != oldValue { searchContent() } } }   // 录音库搜索（标题 + 转录内容）
+    var contentHits: [ContentHit] = []    // 转录里提到搜索词的录音（每条录音取最相关的一段）
+    var searchingContent = false
     struct ContentHit: Identifiable { let rec: RecordingSummary; let start: Double; let snippet: String; let speaker: String?; var id: String { rec.id } }
-    private var searchTask: Task<Void, Never>?
-    @Published var folders: [LibraryFolder] = []
-    @Published var assign: [String: String] = [:]   // recId -> folderId
-    private var orgMigrations: [String]?             // library.json 里不归这里管的字段，保存时原样写回
-    @Published var collapsed: Set<String> = []       // 折叠的分组 key（folderId 或 "_none"）
-    @Published var folderEditor: FolderEditor?       // 新建/重命名文件夹弹窗
-    @Published var confirmDeleteFolderId: String?
+    @ObservationIgnored private var searchTask: Task<Void, Never>?
+    var folders: [LibraryFolder] = []
+    var assign: [String: String] = [:]   // recId -> folderId
+    @ObservationIgnored private var orgMigrations: [String]?             // library.json 里不归这里管的字段，保存时原样写回
+    var collapsed: Set<String> = []       // 折叠的分组 key（folderId 或 "_none"）
+    var folderEditor: FolderEditor?       // 新建/重命名文件夹弹窗
+    var confirmDeleteFolderId: String?
     struct FolderEditor: Identifiable { let id = UUID(); var folderId: String?; var name: String; var parentId: String? = nil }
     static let unfiledKey = "_none"
 
     // 智能推算文件夹建议（派生存储，不进 vault；采纳才写 library.json）
-    @Published var folderSuggestions: [String: FolderSuggestionRecord] = [:]
-    @Published var recomputingFolder: Set<String> = []
+    var folderSuggestions: [String: FolderSuggestionRecord] = [:]
+    var recomputingFolder: Set<String> = []
     private static let folderStore = SuggestionStore<FolderSuggestionRecord>(fileName: "folder-suggestions.json")
 
     // 查找/替换（修正识别错误）
-    @Published var findOpen = false
-    @Published var findQuery = ""
-    @Published var replaceText = ""
-    @Published var reindexing = false { didSet { reportBusy() } }              // 转录改完后，正在把更正同步进检索索引
-    private var reindexTask: Task<Void, Never>?
+    var findOpen = false
+    var findQuery = ""
+    var replaceText = ""
+    var reindexing = false { didSet { reportBusy() } }              // 转录改完后，正在把更正同步进检索索引
+    @ObservationIgnored private var reindexTask: Task<Void, Never>?
 
-    // 文件夹：移动菜单 + 拖拽
-    @Published var moveMenuFor: String?            // 哪条录音打开了「移动到」浮层
-    @Published var dragRecId: String?              // 正在拖拽的录音（拖拽中半透明）
-    @Published var dragOverFolder: String?         // 拖拽悬停到的目标文件夹组
-    private var pendingMoveRecId: String?          // 「新建文件夹…」创建后要落入的录音
+    // 文件夹拖拽
+    var dragRecId: String?              // 正在拖拽的录音（拖拽中半透明）
+    var dragOverFolder: String?         // 拖拽悬停到的目标文件夹组
+    @ObservationIgnored private var pendingMoveRecId: String?          // 「新建文件夹…」创建后要落入的录音
 
     // 多选合并
-    @Published var selectionMode = false           // 列表进入多选模式（勾选录音以合并）
-    @Published var mergeSelection: Set<String> = [] // 已勾选待合并的录音 id
-    @Published var mergeSheet: MergeState?          // 合并确认弹窗（标题可编辑）
-    @Published var merging = false { didSet { reportBusy() } }                  // 合并进行中（音频拼接+转录）
+    var selectionMode = false           // 列表进入多选模式（勾选录音以合并）
+    var mergeSelection: Set<String> = [] // 已勾选待合并的录音 id
+    var mergeSheet: MergeState?          // 合并确认弹窗（标题可编辑）
+    var merging = false { didSet { reportBusy() } }                  // 合并进行中（音频拼接+转录）
     struct MergeState {
         var ids: [String]            // 参与合并的录音 id，已按 recordedAt 升序（=合并时间轴顺序）
         var titles: [String]         // 与 ids 对应的原标题（弹窗里展示顺序）
@@ -202,15 +187,15 @@ final class LibraryModel: ObservableObject {
     }
 
     // modals
-    @Published var renameRec: RenameRecState?
-    @Published var deleteRecId: String?
-    @Published var renameSpeaker: RenameSpeakerState?
-    @Published var importOpen = false
-    @Published var importing = false
-    @Published var importItems: [ImportItem] = []
-    @Published var pendingImports: [ImportItem] = []   // 已入列、正在后台转写的导入/录音项（显示在录音库顶部）
-    private var ingestQueue: [ImportItem] = [] { didSet { reportBusy() } }         // 待转写队列（导入/录音/重试共用），按 maxIngestConcurrency 取活
-    private var ingestRunning = 0 { didSet { reportBusy() } }
+    var renameRec: RenameRecState?
+    var deleteRecId: String?
+    var renameSpeaker: RenameSpeakerState?
+    var importOpen = false
+    var importing = false
+    var importItems: [ImportItem] = []
+    var pendingImports: [ImportItem] = []   // 已入列、正在后台转写的导入/录音项（显示在录音库顶部）
+    @ObservationIgnored private var ingestQueue: [ImportItem] = [] { didSet { reportBusy() } }         // 待转写队列（导入/录音/重试共用），按 maxIngestConcurrency 取活
+    @ObservationIgnored private var ingestRunning = 0 { didSet { reportBusy() } }
     /// 后台还有几件没做完的事（排队/转写/合并/识别说话人/摘要/重建索引）→ 告诉安装脚本别在这时退出 App。
     private func reportBusy() {
         BusyReporter.shared.setProcessing(ingestQueue.count + ingestRunning + identifyingIds.count + summarizingIds.count
@@ -219,7 +204,6 @@ final class LibraryModel: ObservableObject {
 
     var selected: RecordingSummary? { recordings.first { $0.id == selectedId } }
     var hasSpeakers: Bool { !speakers.isEmpty }
-    var footerText: String { recordings.isEmpty ? "尚无录音" : "\(recordings.count) 段录音 · 全程本地" }
 
     private func cfg() -> Config? { try? Config.load() }
     private func vaultURL() -> URL? { cfg()?.vaultPath.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) } }
@@ -241,31 +225,18 @@ final class LibraryModel: ObservableObject {
             }
         }
     }
-    private var pushChain: Task<Void, Never>?
+    @ObservationIgnored private var pushChain: Task<Void, Never>?
 
     // MARK: 加载
 
-    private var didInitialLoad = false
-    /// 切页进入 Library 调用。**幂等**：仅首次扫盘，之后什么都不做——
-    /// 拾取新录音靠 `libraryReloadToken` 走 `refresh()`，导入/删除/改名各自走增量或显式 reload。
-    /// 修复：原来每次切到 Library 都 reload→refreshDetail（先把转录/名册塌空再后台重解码 JSON+flatten+roster），
-    /// 即「啥都没改也重算两轮整树失效」，长转录肉眼可感卡顿。
+    @ObservationIgnored private var didInitialLoad = false
+    /// 主界面出现时调用。**幂等**：只有首次扫盘；之后拾取新录音靠 `libraryReloadToken` 走 `refresh()`。
     func load() {
         guard !didInitialLoad else { return }
         didInitialLoad = true
-        loadRecChats()
         reload()
     }
 
-    /// 启动时轻量统计录音数（只扫盘数 manifest，不加载详情/声纹/sqlite），让侧栏角标即时正确——
-    /// 不必等用户进 Library 触发全量加载。全量加载会接管为权威值。
-    func prefetchCount() {
-        guard !didInitialLoad, let vault = vaultURL() else { return }
-        Task.detached(priority: .utility) { [weak self] in
-            let n = listRecordings(vaultRoot: vault).count
-            await MainActor.run { guard let self, !self.didInitialLoad else { return }; self.recordingCount = n }
-        }
-    }
     /// libraryReloadToken 变更（录音/导入完成）：强制全量刷新以拾取新录音。
     func refresh() { reload() }
 
@@ -295,7 +266,7 @@ final class LibraryModel: ObservableObject {
                 // 引用跳转进行中：列表刷新即可，别再 select/refreshDetail（那会 bump detailToken，作废跳转）。
                 if self.pendingCiteTime != nil { return }
                 if self.selectedId == nil || !recs.contains(where: { $0.id == self.selectedId }) {
-                    self.select(recs.last?.id)   // 默认选最新（现在排在最下）
+                    self.select(recs.last?.id)   // 默认选最新（recs 是升序）
                 } else {
                     self.refreshDetail()
                 }
@@ -327,15 +298,16 @@ final class LibraryModel: ObservableObject {
         stopPlayer()
         selectedId = id
         tab = .summary
-        tplMenuOpen = false
-        moveMenuFor = nil; dragRecId = nil
+        dragRecId = nil
         currentTime = 0; duration = 0
         refreshDetail()
     }
 
-    private var detailToken = 0   // 切换录音时自增；后台计算回主线程前比对，丢弃过期结果
+    @ObservationIgnored private var detailToken = 0   // 切换录音时自增；后台计算回主线程前比对，丢弃过期结果
 
     private func refreshDetail() {
+        loadNote(for: selected)   // 先存下正在写的，再换成这一条的
+        calendar = nil; calendarChoices = nil
         lines = []; blocks = []; flatLines = []; speakers = []
         summaryText = nil; summaryTemplateId = nil; chosenTemplateId = nil
         diarSpans = []; currentTime = 0; activeLineID = nil; decodingAudio = false
@@ -367,10 +339,12 @@ final class LibraryModel: ObservableObject {
             }
             let summary = (try? String(contentsOf: rec.dir.appendingPathComponent("summary.md"), encoding: .utf8))
             let tplId = (try? Index(path: indexPath, dim: d))?.recordingSummaryInfo(id: rec.id).template
+            let cal = CalendarLinker.load(dir: rec.dir)
             let result = payload
             await MainActor.run {
                 guard self.detailToken == token else { return }   // 用户已切走，丢弃
                 self.loadingDetail = false
+                self.calendar = cal
                 if let p = result {
                     self.diarSpans = p.spans
                     self.lines = p.lines; self.blocks = p.blocks; self.speakers = p.roster
@@ -386,6 +360,78 @@ final class LibraryModel: ObservableObject {
                 self.summaryText = summary; self.summaryTemplateId = tplId
             }
         }
+    }
+
+    // MARK: 补充说明 + 日程
+
+    private func loadNote(for rec: RecordingSummary?) {
+        flushNote()
+        noteRec = rec
+        let text = rec.map { RecordingNote.load(dir: $0.dir) } ?? ""   // 很小的文本文件，同步读：不会盖掉刚敲进去的字
+        if text != noteText { noteText = text }                         // 相同就不赋值，光标不跳
+        noteState = text.isEmpty ? .idle : .saved
+    }
+
+    /// 停止输入 0.6 秒后写盘；切换录音、合并、退出 App 时立即写。
+    func editNote(_ text: String) {
+        guard noteRec != nil, text != noteText else { return }
+        noteText = text
+        noteDirty = true; noteState = .saving
+        noteSaveTask?.cancel()
+        noteSaveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            self?.flushNote()
+        }
+    }
+
+    func flushNote() {
+        noteSaveTask?.cancel(); noteSaveTask = nil
+        guard noteDirty, let rec = noteRec else { return }
+        do {
+            try RecordingNote.save(noteText, dir: rec.dir)
+            noteDirty = false
+            noteState = noteText.isEmpty ? .idle : .saved
+            scheduleNotePush(rec)
+        } catch {
+            noteState = .failed
+            AppLog.error("补充说明保存失败 \(rec.id)", error)
+            app?.toast("补充说明没存上：\(error.localizedDescription)")
+        }
+    }
+
+    /// 写完一阵子才推 git，免得每停顿一次就多一个 commit。
+    private func scheduleNotePush(_ rec: RecordingSummary) {
+        notePushTask?.cancel()
+        notePushTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(20))
+            guard !Task.isCancelled else { return }
+            self?.autoPushVault("note: \(rec.title)")
+        }
+    }
+
+    /// 查录音那天前后的日程，供手动选择。
+    func loadCalendarChoices() {
+        guard let rec = selected else { return }
+        Task {
+            let cal = SystemCalendar()
+            guard await cal.requestAccess() else { app?.toast("没有日历权限：去 设置 › 权限 里打开"); return }
+            let events = await Task.detached(priority: .userInitiated) { CalendarLinker.candidates(dir: rec.dir, calendar: cal) }.value
+            guard selectedId == rec.id else { return }
+            calendarChoices = events
+            if events.isEmpty { app?.toast("那天前后没有找到日程") }
+        }
+    }
+
+    func linkCalendar(_ e: CalendarEvent) {
+        guard let rec = selected else { return }
+        do {
+            let retitled = try CalendarLinker.apply(e, method: "manual", dir: rec.dir, meetCode: nil)
+            calendar = CalendarLinker.load(dir: rec.dir); calendarChoices = nil
+            if retitled { reload(reselect: rec.id) }
+            app?.toast("已关联「\(e.title)」")
+            autoPushVault("calendar: \(rec.title)")
+        } catch { app?.toast("关联失败：\(error.localizedDescription)") }
     }
 
     private func buildRoster() { speakers = Self.makeRoster(from: lines, known: knownNames) }
@@ -468,7 +514,7 @@ final class LibraryModel: ObservableObject {
     var findScopeLabel: String { tab == .transcript ? "逐句转录" : "会议摘要" }
     /// findMatchCount 缓存：键 = "tab|query"，内容变更（lines/summaryText）时清空。
     /// 避免在视图反复重算时每次都重拼全文 + 全文不敏感扫描（长转录这是卡顿放大器）。
-    private var matchCountCache: [String: Int] = [:]
+    @ObservationIgnored private var matchCountCache: [String: Int] = [:]
     var findMatchCount: Int {
         guard !findQuery.isEmpty else { return 0 }
         let key = "\(tab)|\(findQuery)"
@@ -512,7 +558,7 @@ final class LibraryModel: ObservableObject {
             }
             Perf.measure("replace.regroup") { blocks = groupBlocks(lines); flatLines = Self.flatten(blocks) }
             app?.toast("已替换 \(n) 处（转录）· 正在同步检索…")
-            scheduleReindex(rec)   // 更正后重建该条索引，Ask 才会用到正确文本
+            scheduleReindex(rec)   // 更正后重建该条索引，搜索和 agent 才会用到正确文本
             autoPushVault("edit: 转录更正 \(rec.title)")
             observeCorrection(from: q, to: r, rec: rec)   // 智能词表：跨录音累计同样的更正，够了就建议加入词表
         } else {
@@ -551,7 +597,7 @@ final class LibraryModel: ObservableObject {
                 let cfg = try Config.load()
                 try await IndexPipeline(config: cfg).indexRecording(recDir: rec.dir, indexPath: defaultIndexPath())
                 guard !Task.isCancelled else { return }   // 被新一次替换取代，别报“成功”
-                app?.toast("检索已同步，Ask 将用更正后的内容")
+                app?.toast("检索已同步，agent 会读到更正后的内容")
             } catch is CancellationError {
                 // 被后续替换取代而取消，不是失败，静默
             } catch let e as URLError where e.code == .cancelled {
@@ -588,7 +634,7 @@ final class LibraryModel: ObservableObject {
         let org = self.org
         let validFolderIds = Set(folders.map { $0.id })
         var byFolder: [String: [RecordingSummary]] = [:]
-        for r in recordings where q.isEmpty || r.title.lowercased().contains(q) {
+        for r in recordings.reversed() where q.isEmpty || r.title.lowercased().contains(q) {   // newest first
             let fid = assign[r.id].flatMap { validFolderIds.contains($0) ? $0 : nil } ?? Self.unfiledKey
             byFolder[fid, default: []].append(r)
         }
@@ -651,10 +697,8 @@ final class LibraryModel: ObservableObject {
     private func saveCollapsed() { UserDefaults.standard.set(Array(collapsed), forKey: Self.collapsedKey) }
     private func loadCollapsed() { collapsed = Set((UserDefaults.standard.array(forKey: Self.collapsedKey) as? [String]) ?? []) }
 
-    func openNewFolder(moveRec: String? = nil, parentId: String? = nil) { pendingMoveRecId = moveRec; moveMenuFor = nil; folderEditor = FolderEditor(folderId: nil, name: "", parentId: parentId) }
+    func openNewFolder(moveRec: String? = nil, parentId: String? = nil) { pendingMoveRecId = moveRec; folderEditor = FolderEditor(folderId: nil, name: "", parentId: parentId) }
     func openRenameFolder(_ id: String) { if let f = folders.first(where: { $0.id == id }) { folderEditor = FolderEditor(folderId: id, name: f.name) } }
-    func openMoveMenu(_ id: String) { moveMenuFor = (moveMenuFor == id) ? nil : id }
-    func closeMoveMenu() { moveMenuFor = nil }
     func saveFolder() {
         guard let e = folderEditor else { return }
         let name = e.name.trimmingCharacters(in: .whitespaces)
@@ -694,7 +738,7 @@ final class LibraryModel: ObservableObject {
     }
     func move(_ recId: String, to folderId: String?) {
         if let folderId { assign[recId] = folderId } else { assign[recId] = nil }
-        moveMenuFor = nil; dragRecId = nil; dragOverFolder = nil
+        dragRecId = nil; dragOverFolder = nil
         saveOrg()
         app?.toast(folderId == nil ? "已移出文件夹" : "已移到「\(folders.first { $0.id == folderId }?.name ?? "")」")
     }
@@ -770,14 +814,14 @@ final class LibraryModel: ObservableObject {
         }
     }
 
-    /// 从问答引用跳转：选中录音、切到逐句转录、定位到时间点（页面切换由调用方设置）。
+    /// 从搜索结果跳转：选中录音、切到逐句转录、定位到时间点。
     func openCitation(recId: String, time: Double) {
         scrollToLine = nil
         pendingCiteTime = time > 0 ? time : nil   // 先置（reload 的 guard 靠它），select→refreshDetail 后台载入完再定位
         if recordings.contains(where: { $0.id == recId }) {
             applyCitation(recId, time)
         } else {
-            // 列表还没加载（如直接从 Ask 跳来）：后台扫盘就绪后再定位，别同步卡主线程
+            // 列表还没加载：后台扫盘就绪后再定位，别同步卡主线程
             reload(then: { [weak self] in self?.applyCitation(recId, time) })
         }
     }
@@ -836,7 +880,7 @@ final class LibraryModel: ObservableObject {
 
     /// 把一条录音排进后台说话人识别队列：识别说话人(Sortformer，慢)→生成摘要(带真名)。
     /// 串行执行（一次一条），期间 `identifyingIds` 含该 id，UI 显示「识别说话人中…」。
-    /// 导入时调用——让转录+入库一完成就先露出录音（可读/可搜/可问答），重活后台慢慢补。
+    /// 导入时调用——让转录+入库一完成就先露出录音（可读/可搜），重活后台慢慢补。
     func enqueueSpeakerID(_ rec: RecordingSummary) {
         if !speakerQueue.contains(where: { $0.id == rec.id }) { speakerQueue.append(rec) }
         identifyingIds.insert(rec.id)
@@ -883,10 +927,10 @@ final class LibraryModel: ObservableObject {
     func confirmDeleteRec() {
         guard let id = deleteRecId, let r = recordings.first(where: { $0.id == id }) else { return }
         stopPlayer()
+        if noteRec?.id == id { noteSaveTask?.cancel(); noteDirty = false; noteRec = nil }
         try? deleteRecording(r)
         try? Index(path: defaultIndexPath(), dim: dim()).deleteRecording(id: id)
         deleteRecId = nil
-        if recChats[id] != nil { recChats[id] = nil; saveRecChats() }   // 连带删本场对话
         if selectedId == id { selectedId = nil }
         reload()
         app?.toast("录音已删除")
@@ -947,6 +991,8 @@ final class LibraryModel: ObservableObject {
         merging = true
         mergeSheet = nil
         stopPlayer()
+        flushNote()
+        let note = RecordingNote.merged(originals.map { ($0.title, RecordingNote.load(dir: $0.dir)) })
         app?.toast("正在合并音频…")
         Task {
             defer { merging = false }
@@ -958,6 +1004,7 @@ final class LibraryModel: ObservableObject {
                 // 2. 走导入全流程（转录→索引→后台说话人→摘要）；source=import 便于失败时原处重试
                 var item = ImportItem(url: tmp, name: title, status: .queued)
                 item.title = title
+                item.note = note
                 pendingImports.append(item)
                 // 合并要同步等结果（成败决定是否归档原录音），故不入队列而是等一个并发位后直接跑
                 await awaitIngestSlot()
@@ -972,10 +1019,8 @@ final class LibraryModel: ObservableObject {
                     for r in originals {
                         try? archiveRecording(r, vaultRoot: vault)
                         try? idx?.deleteRecording(id: r.id)
-                        if recChats[r.id] != nil { recChats[r.id] = nil }
                         if selectedId == r.id { selectedId = nil }
                     }
-                    saveRecChats()
                     try? FileManager.default.removeItem(at: tmp)   // 音频已拷进 vault，临时拼接文件可清
                     autoPushVault("rec: 合并 \(originals.count) 条 → \(title)")
                     exitSelectionMode()
@@ -1075,17 +1120,16 @@ final class LibraryModel: ObservableObject {
         return tpls.first?.id ?? "t_general"
     }
     func chooseTemplate(_ id: String) {
-        tplMenuOpen = false
         let hadSummary = summaryText != nil
         chosenTemplateId = id
         if hadSummary { runSummary(id) }
     }
     func generateSummary() { runSummary(currentTemplateId()) }
-    func regenerate() { runSummary(currentTemplateId()) }
 
     private func runSummary(_ tplId: String) {
         guard let rec = selected else { return }
-        summarizingIds.insert(rec.id); tplMenuOpen = false
+        flushNote()   // the summary reads note.md from disk
+        summarizingIds.insert(rec.id)
         Task {
             defer { summarizingIds.remove(rec.id) }
             do {
@@ -1101,123 +1145,6 @@ final class LibraryModel: ObservableObject {
                 autoPushVault("summary: \(rec.title)")
             } catch { app?.toast("生成摘要失败：\(error)") }
         }
-    }
-
-    // MARK: 向本场提问（检索限定单条录音）
-
-    func loadRecChats() {
-        recChats = recStore.load().mapValues { stored in
-            stored.map { s in
-                RecAskMsg(id: s.id, isUser: s.isUser, full: s.text, revealed: s.text.count,
-                          phase: .done, cites: s.cites.map { RecCite(speaker: $0.speaker, time: $0.time, snippet: $0.snippet, docId: $0.docId, docTitle: $0.docTitle) },
-                          ts: s.ts)
-            }
-        }
-    }
-    private func saveRecChats() {
-        let map = recChats.mapValues { msgs in
-            msgs.filter { $0.isUser || $0.phase == .done }   // 进行中的不落盘
-                .map { StoredRecMsg(id: $0.id, isUser: $0.isUser, text: $0.full,
-                                    cites: $0.cites.map { StoredRecCite(speaker: $0.speaker, time: $0.time, snippet: $0.snippet, docId: $0.docId, docTitle: $0.docTitle) }, ts: $0.ts) }
-        }
-        recStore.save(map)
-    }
-
-    func toggleRecCite(_ id: UUID) {
-        if recCiteOpen.contains(id) { recCiteOpen.remove(id) } else { recCiteOpen.insert(id) }
-    }
-
-    func clearRecChat() {
-        guard let rid = selectedId else { return }
-        recReveal?.invalidate()
-        recChats[rid] = []
-        recAskBusy = false
-        saveRecChats()
-    }
-
-    /// 当前录音的本场对话历史（喂 LLM 理解多轮指代；取最近 8 条已完成消息）。
-    private func recHistory(_ rid: String) -> [ChatTurn] {
-        (recChats[rid] ?? []).suffix(8).compactMap { m in
-            switch m.phase {
-            case .searching, .thinking: return nil
-            case .empty: return m.isUser ? ChatTurn(isUser: true, text: m.full) : ChatTurn(isUser: false, text: "（无相关内容）")
-            default: return m.full.isEmpty ? nil : ChatTurn(isUser: m.isUser, text: m.full)
-            }
-        }
-    }
-
-    /// 把片段起点秒映射成说话人名（用当前已载入的逐行 + diar 平滑结果）。
-    private func speakerAt(_ t: Double) -> String {
-        let hit = lines.first(where: { $0.start <= t && t < $0.end })
-            ?? lines.min(by: { abs(($0.start + $0.end)/2 - t) < abs(($1.start + $1.end)/2 - t) })
-        return hit?.speaker ?? "未知"
-    }
-
-    func askRecording(_ question: String) {
-        let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty, !recAskBusy, let rid = selectedId else { return }
-        let now = Date()
-        recAskBusy = true
-        var arr = recChats[rid] ?? []
-        arr.append(RecAskMsg(id: UUID(), isUser: true, full: q, revealed: q.count, phase: .done, cites: [], ts: now))
-        let aid = UUID()
-        arr.append(RecAskMsg(id: aid, isUser: false, full: "", revealed: 0, phase: .searching, cites: [], ts: now))
-        recChats[rid] = arr
-        let history = recHistory(rid)   // 含刚加的用户问题之前的上下文（已完成消息）
-        saveRecChats()
-
-        Task {
-            defer { recAskBusy = false; saveRecChats() }
-            do {
-                let cfg = try Config.load()
-                patchRec(rid, aid) { $0.phase = .thinking }
-                let r = try await IndexPipeline(config: cfg).answerInRecording(
-                    question: q, recordingId: rid, indexPath: defaultIndexPath(), history: history)
-                if r.hits.isEmpty {
-                    patchRec(rid, aid) { $0.phase = .empty; $0.revealed = 0 }
-                    return
-                }
-                let cites = r.hits.prefix(4).map { h -> RecCite in
-                    if h.isDocument {
-                        return RecCite(speaker: "", time: 0, snippet: h.text,
-                                       docId: h.docId, docTitle: h.docTitle)
-                    }
-                    return RecCite(speaker: h.personId ?? speakerAt(h.start), time: h.start, snippet: h.text)
-                }
-                patchRec(rid, aid) { $0.full = r.text; $0.cites = Array(cites) }
-                startRecReveal(rid, aid)
-            } catch {
-                patchRec(rid, aid) { $0.full = "出错：\(error.localizedDescription)"; $0.phase = .done; $0.revealed = 9999 }
-            }
-        }
-    }
-
-    private func startRecReveal(_ rid: String, _ aid: UUID) {
-        patchRec(rid, aid) { $0.phase = .answering }
-        recReveal?.invalidate()
-        recReveal = Timer.scheduledTimer(withTimeInterval: 0.016, repeats: true) { [weak self] t in
-            Task { @MainActor in
-                guard let self, let arr = self.recChats[rid], let i = arr.firstIndex(where: { $0.id == aid }) else { t.invalidate(); return }
-                if self.recChats[rid]![i].revealed >= self.recChats[rid]![i].full.count {
-                    t.invalidate(); self.recChats[rid]![i].phase = .done; self.saveRecChats(); return
-                }
-                self.recChats[rid]![i].revealed = min(self.recChats[rid]![i].full.count, self.recChats[rid]![i].revealed + 3)
-            }
-        }
-    }
-
-    private func patchRec(_ rid: String, _ id: UUID, _ f: (inout RecAskMsg) -> Void) {
-        guard var arr = recChats[rid], let i = arr.firstIndex(where: { $0.id == id }) else { return }
-        f(&arr[i]); recChats[rid] = arr
-    }
-
-    /// 点本场引用：切到逐句转录、定位到该时间点并跳播。
-    func openRecCite(time: Double) {
-        tab = .transcript
-        let hit = lines.first(where: { $0.start <= time && time < $0.end })
-            ?? lines.min(by: { abs(($0.start + $0.end)/2 - time) < abs(($1.start + $1.end)/2 - time) })
-        scrollToLine = hit?.id
-        seek(to: time)
     }
 
     // MARK: 导入
@@ -1343,7 +1270,7 @@ final class LibraryModel: ObservableObject {
     /// 回收只在进程内跑一次：调用点是主窗口 onAppear，而关窗后从菜单栏重开会再次触发——
     /// 那时队列里的录音正在转写，再扫一遍会删掉它们的分轨（2026-10-30 MOSS 超时后回退 whisper
     /// 找不到 -mic.wav / -sys.wav 即此因）。
-    private var didRecoverOrphans = false
+    @ObservationIgnored private var didRecoverOrphans = false
 
     /// 启动时回收孤儿录音：`pendingImports` 是内存态，排队/转写途中退出 App 就丢了登记，
     /// 而音频还躺在 App Support/pending-recordings 里——用户看不见就等于丢了。这里扫出来
@@ -1424,6 +1351,9 @@ final class LibraryModel: ObservableObject {
                                 Task { @MainActor in self?.setPendingStatus(p.id, waiting ? .waitingNetwork : .transcribing) }
                             })
             }
+            if let note = p.note, !RecordingNote.exists(dir: out.recordingDir) {
+                try? RecordingNote.save(note, dir: out.recordingDir)   // 要在生成摘要之前
+            }
             // 日历关联放在建索引前：标题若从默认名换成日程名，索引镜像拿到的就是新标题。
             if p.source == "meeting", UserDefaults.standard.object(forKey: Self.calendarLinkKey) as? Bool ?? true {
                 CalendarLinker.linkNewRecording(dir: out.recordingDir,
@@ -1435,7 +1365,7 @@ final class LibraryModel: ObservableObject {
                 try await IndexPipeline(config: cfg).indexRecording(
                     recDir: out.recordingDir, indexPath: defaultIndexPath(), labelSpeakers: false)
             }
-            // 转录+入库完成即露出录音：可读/可搜/可问答。说话人识别+摘要后台串行补，
+            // 转录+入库完成即露出录音：可读/可搜。说话人识别+摘要后台串行补，
             // 期间该条显示「识别说话人中…」。摘要放识别之后→摘要自带真名。
             // 注：「说话人识别占导入 ~80%」是 whisper+Sortformer 时代的旧结论，已过时——
             // MOSS 路径下 diar 由转写一次产出，命名只做 CAM++ 声纹（20min 会实测 3.6s，占 0.8%）。
@@ -1548,11 +1478,13 @@ final class LibraryModel: ObservableObject {
         Task.detached(priority: .userInitiated) { [weak self] in
             guard let self else { return }
             let p = try? AVAudioPlayer(contentsOf: rec.audioURL)
+            p?.enableRate = true
             p?.prepareToPlay()
             await MainActor.run {
                 self.decodingAudio = false
                 guard self.detailToken == token, let p else { return }   // 切走了就别播
                 self.player = p
+                p.rate = self.playbackRate
                 if p.duration > 0 { self.duration = p.duration }
                 then(p)
             }
@@ -1573,6 +1505,12 @@ final class LibraryModel: ObservableObject {
             p.currentTime = max(0, min(time, p.duration)); self.currentTime = p.currentTime
             if !p.isPlaying { p.play(); self.isPlaying = true; self.startTimer() }
         }
+    }
+
+    func cyclePlaybackRate() {
+        let i = Self.playbackRates.firstIndex(of: playbackRate) ?? 0
+        playbackRate = Self.playbackRates[(i + 1) % Self.playbackRates.count]
+        player?.rate = playbackRate
     }
 
     /// 试听某说话人最长的一段（用于标注前快速辨认）。
