@@ -76,7 +76,7 @@ struct CapabilityCard: View {
                 HStack(spacing: 8) {
                     Text(cap.title).font(.system(size: 14, weight: .bold)).foregroundStyle(pal.text)
                     Text(cap.required ? "必填" : "可选")
-                        .font(.system(size: 10, weight: .semibold)).foregroundStyle(cap.required ? pal.accent : pal.text3)
+                        .font(.system(size: 10, weight: .semibold)).foregroundStyle(cap.required ? pal.accentText : pal.text3)
                         .padding(.horizontal, 6).padding(.vertical, 1.5)
                         .background(cap.required ? pal.accentSoft : pal.inset, in: Capsule())
                 }
@@ -149,7 +149,7 @@ struct CapabilityCard: View {
                 VStack(alignment: .leading, spacing: 6) {
                     fieldLabel("校对模型")
                     fieldBox {
-                        TextField("默认跟随对话模型，可填更便宜的（如 flash）", text: $correctModel).onSubmit { flushCorrection() }
+                        PlainField("默认跟随对话模型，可填更便宜的（如 flash）", text: $correctModel).onSubmit { flushCorrection() }
                         if !suggestions.isEmpty { presetPill(open: openMenu == "correct") { toggleMenu("correct") } }
                     }
                     if openMenu == "correct" {
@@ -271,10 +271,9 @@ struct CapabilityCard: View {
     }
     private func segButton(_ label: String, active: Bool, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(label).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(active ? pal.text : pal.text2)
+            Text(label).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(active ? pal.accentText : pal.text2)
                 .frame(maxWidth: .infinity).frame(height: 30)
-                .background(active ? pal.elev : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .stroke(active ? pal.border : .clear, corner: 7)
+                .background(active ? pal.accentSoft : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         }.buttonStyle(.plainHit).hoverCursor()
     }
 
@@ -305,7 +304,7 @@ struct CapabilityCard: View {
             // Base URL
             VStack(alignment: .leading, spacing: 6) {
                 fieldLabel("Base URL")
-                fieldBox { TextField("https://api.example.com/v1", text: $baseURL).onSubmit { flush() } }
+                fieldBox { PlainField("https://api.example.com/v1", text: $baseURL).onSubmit { flush() } }
             }
 
             // API Key
@@ -313,7 +312,7 @@ struct CapabilityCard: View {
                 VStack(alignment: .leading, spacing: 6) {
                     fieldLabel("API Key")
                     fieldBox {
-                        Group { if keyVisible { TextField("sk-…", text: $apiKey) } else { SecureField("sk-…", text: $apiKey) } }
+                        Group { if keyVisible { PlainField("sk-…", text: $apiKey) } else { PlainField("sk-…", text: $apiKey, secure: true) } }
                             .onSubmit { flush() }
                         Button { keyVisible.toggle() } label: {
                             Image(systemName: keyVisible ? "eye.slash" : "eye").font(.system(size: 13)).foregroundStyle(pal.text3)
@@ -336,7 +335,7 @@ struct CapabilityCard: View {
             VStack(alignment: .leading, spacing: 6) {
                 fieldLabel("模型名")
                 fieldBox {
-                    TextField("手动填写，或从预设里选择", text: $model).onSubmit { flush() }
+                    PlainField("手动填写，或从预设里选择", text: $model).onSubmit { flush() }
                     if !suggestions.isEmpty { presetPill(open: openMenu == "model") { toggleMenu("model") } }
                 }
                 if openMenu == "model" {

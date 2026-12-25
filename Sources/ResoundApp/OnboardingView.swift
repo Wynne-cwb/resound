@@ -61,8 +61,8 @@ struct OnboardingView: View {
                     Text("进入 Resound").font(.system(size: 13.5, weight: .semibold))
                     Image(systemName: "arrow.right").font(.system(size: 12, weight: .bold))
                 }
-                .foregroundStyle(.white).padding(.horizontal, 20).frame(height: 40)
-                .background(canEnter ? pal.accentFill : pal.borderStrong, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .foregroundStyle(canEnter ? .white : pal.text2).padding(.horizontal, 20).frame(height: 40)
+                .background(canEnter ? pal.accentFill : pal.fill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             .buttonStyle(.plainHit).hoverCursor().disabled(!canEnter)
         }

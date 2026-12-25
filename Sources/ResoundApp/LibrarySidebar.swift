@@ -415,7 +415,7 @@ private struct SidebarFooter: View {
                 Image(systemName: "slider.horizontal.3").font(.system(size: 15, weight: .medium)).foregroundStyle(pal.text)
                     .frame(width: 38, height: 38)
                     .background(pal.fill, in: Circle())
-                    .overlay(alignment: .topTrailing) { if settings.needsAttention { Circle().fill(pal.warn).frame(width: 8, height: 8) } }
+                    .overlay(alignment: .topTrailing) { if settings.needsAttention { Circle().fill(pal.accent).frame(width: 8, height: 8) } }
                     .contentShape(Circle())
             }
             .buttonStyle(.plainHit).help("设置").accessibilityLabel("设置")

@@ -484,7 +484,7 @@ struct CheckBox: View {
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 5, style: .continuous).fill(on ? pal.accent : .clear).frame(width: 18, height: 18)
-                .stroke(on ? pal.accent : pal.borderStrong, corner: 5, width: 1.5)
+                .stroke(on ? pal.accent : pal.track, corner: 5, width: 1.5)
             if on { Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(.white) }
         }
         .onTapGesture { on.toggle() }.hoverCursor()

@@ -21,6 +21,7 @@ struct RootView: View {
             ToastHost()
         }
         .environment(\.palette, pal)
+        .tint(pal.accentFill)   // system menus and controls: not the system blue
         .background(WindowConfigurator(isDark: app.isDark))
         .ignoresSafeArea()
         .onChange(of: app.libraryReloadToken) { _, _ in library.refresh() }

@@ -29,6 +29,12 @@ extension View {
         #endif
     }
 
+    /// 浮在正文上面的玻璃控件（分段切换、工具组、查找条、播放条）：玻璃 + 底色 + 细边。
+    func controlGlass<S: InsettableShape>(_ pal: Palette, in shape: S) -> some View {
+        glass(pal, in: shape, tint: pal.control)
+            .overlay(shape.strokeBorder(pal.border, lineWidth: 1).allowsHitTesting(false))
+    }
+
     private func materialGlass<S: InsettableShape>(_ pal: Palette, in shape: S, tint: Color?) -> some View {
         background { shape.fill(tint ?? .clear) }
             .background(.regularMaterial, in: shape)
@@ -57,6 +63,7 @@ struct ToolIcon: View {
         Image(systemName: icon).font(.system(size: 14, weight: .medium))
             .foregroundStyle(on ? pal.accentText : pal.text)
             .frame(width: 34, height: 32)
+            .background(on ? pal.accentSoft : .clear, in: Capsule(style: .continuous))
             .contentShape(Rectangle())
     }
 }
@@ -68,11 +75,11 @@ struct GlassToolGroup<Content: View>: View {
     var body: some View {
         HStack(spacing: 0) { content }
             .padding(3)
-            .glass(pal, in: Capsule(style: .continuous))
+            .controlGlass(pal, in: Capsule(style: .continuous))
     }
 }
 
-/// 分段切换（摘要 / 转录）。
+/// 分段切换（摘要 / 转录）。选中的样子和侧栏选中行一致：橙色浅底 + 橙色字，深浅主题都分得清。
 struct GlassSegments<T: Hashable>: View {
     let pal: Palette
     let items: [(T, String)]
@@ -83,9 +90,9 @@ struct GlassSegments<T: Hashable>: View {
                 let on = selection == value
                 Button { selection = value } label: {
                     Text(label).font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(on ? pal.text : pal.text2)
+                        .foregroundStyle(on ? pal.accentText : pal.text2)
                         .padding(.horizontal, 20).frame(height: 32)
-                        .background(on ? pal.selected : .clear, in: Capsule(style: .continuous))
+                        .background(on ? pal.accentSoft : .clear, in: Capsule(style: .continuous))
                         .contentShape(Capsule(style: .continuous))
                 }
                 .buttonStyle(.plain)
@@ -93,7 +100,7 @@ struct GlassSegments<T: Hashable>: View {
             }
         }
         .padding(3)
-        .glass(pal, in: Capsule(style: .continuous))
+        .controlGlass(pal, in: Capsule(style: .continuous))
     }
 }
 
@@ -102,13 +109,14 @@ struct GlassSegments<T: Hashable>: View {
 struct PlainField: View {
     let prompt: String
     @Binding var text: String
+    var secure = false
     @Environment(\.palette) private var pal
-    init(_ prompt: String, text: Binding<String>) { self.prompt = prompt; _text = text }
+    init(_ prompt: String, text: Binding<String>, secure: Bool = false) { self.prompt = prompt; _text = text; self.secure = secure }
     var body: some View {
-        TextField("", text: $text)
+        Group { if secure { SecureField("", text: $text) } else { TextField("", text: $text) } }
             .textFieldStyle(.plain)
             .overlay(alignment: .leading) {
-                if text.isEmpty { Text(prompt).foregroundStyle(pal.text2).lineLimit(1).allowsHitTesting(false).accessibilityHidden(true) }
+                if text.isEmpty { Text(prompt).foregroundStyle(pal.isDark ? pal.text2 : pal.text3).lineLimit(1).allowsHitTesting(false).accessibilityHidden(true) }
             }
             .accessibilityLabel(prompt)
     }
@@ -137,6 +145,24 @@ struct SecondaryPill: View {
             .padding(.horizontal, 18).frame(height: height)
             .background(pal.fill, in: Capsule(style: .continuous))
             .contentShape(Capsule(style: .continuous))
+    }
+}
+
+/// 下拉菜单按钮。系统的弹出按钮跟着主题色走，浅色下会变成白字白底，所以自己画。
+struct MenuPill<Items: View>: View {
+    let pal: Palette
+    let title: String
+    @ViewBuilder var items: Items
+    var body: some View {
+        Menu { items } label: {
+            HStack(spacing: 6) {
+                Text(title).font(.system(size: 13, weight: .semibold))
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
+            }
+            .foregroundStyle(pal.text).padding(.horizontal, 16).frame(height: 34)
+            .background(pal.fill, in: Capsule(style: .continuous)).contentShape(Capsule(style: .continuous))
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
     }
 }
 

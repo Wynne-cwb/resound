@@ -137,7 +137,7 @@ private struct FindBar: View {
             }.buttonStyle(.plainHit).keyboardShortcut(.cancelAction).accessibilityLabel("关闭查找")
         }
         .padding(7)
-        .glass(pal, in: Capsule(style: .continuous))
+        .controlGlass(pal, in: Capsule(style: .continuous))
         .padding(.horizontal, 16).frame(maxWidth: 620)
         .onAppear { focused = true }
     }
@@ -215,10 +215,9 @@ private struct SummaryTab: View {
             VStack(alignment: .leading, spacing: 16) {
                 state("还没有摘要", "选一个模板，把这场会议整理成结论、讨论和待办。日历和补充说明会一起用上。", busy: false)
                 HStack(spacing: 10) {
-                    Menu(templateName) {
+                    MenuPill(pal: pal, title: templateName) {
                         ForEach(SummaryTemplateStore.load()) { t in Button(t.name) { vm.chooseTemplate(t.id) } }
                     }
-                    .fixedSize()
                     Button { vm.generateSummary() } label: { PrimaryPill(pal: pal, title: "生成摘要") }.buttonStyle(.plainHit)
                 }
             }
@@ -345,12 +344,12 @@ private func speakerHue(_ name: String) -> Int {
 }
 /// 头像底色（上面放白字）。
 func speakerFill(_ name: String) -> Color {
-    [0xb23f12, 0x7a4a9e, 0x1f7550, 0x2a5fae, 0x9c3a66].map { Color(hex: $0) }[speakerHue(name)]
+    [0x9c360d, 0x7a4a9e, 0x1c7049, 0x2a5fae, 0x9c3a66].map { Color(hex: $0) }[speakerHue(name)]
 }
 /// 名字文字色，深浅两套都够对比度。
 private func speakerText(_ name: String, dark: Bool) -> Color {
     guard dark else { return speakerFill(name) }
-    return [0xffa67c, 0xd3aef0, 0x8edcb8, 0x9cc0ff, 0xf5a6c6].map { Color(hex: $0) }[speakerHue(name)]
+    return [0xffbb99, 0xd3aef0, 0x8edcb8, 0x9cc0ff, 0xf5a6c6].map { Color(hex: $0) }[speakerHue(name)]
 }
 
 /// 单层 LazyVStack：每行独立懒加载，scrollTo(line.id) 一定找得到。
@@ -435,7 +434,7 @@ private struct PlayerPillBody: View {
                     if vm.decodingAudio { Spinner(size: 15, color: pal.text) }
                     else { Image(systemName: vm.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 15, weight: .semibold)).foregroundStyle(pal.text) }
                 }
-                .frame(width: 40, height: 40).background(pal.selected, in: Circle()).contentShape(Circle())
+                .frame(width: 40, height: 40).background(pal.fill, in: Circle()).contentShape(Circle())
             }
             .buttonStyle(.plainHit).disabled(vm.decodingAudio).accessibilityLabel(vm.isPlaying ? "暂停" : "播放")
             Text(mmss(playhead.time)).font(.system(size: 12.5)).monospacedDigit().foregroundStyle(pal.text)
@@ -450,7 +449,7 @@ private struct PlayerPillBody: View {
         }
         .padding(.leading, 8).padding(.trailing, 10).frame(height: 56)
         .frame(maxWidth: 580)
-        .glass(pal, in: Capsule(style: .continuous))
+        .controlGlass(pal, in: Capsule(style: .continuous))
     }
 }
 
@@ -468,7 +467,7 @@ private struct Scrubber: View {
             let w = max(geo.size.width, 1)
             let x = w * (total > 0 ? min(1, max(0, value / total)) : 0)
             ZStack(alignment: .leading) {
-                Capsule().fill(pal.borderStrong).frame(height: 5)
+                Capsule().fill(pal.track).frame(height: 5)
                 Capsule().fill(pal.accent).frame(width: x, height: 5)
                 Capsule().fill(.white).frame(width: 22, height: 15).shadow(color: .black.opacity(0.28), radius: 2.5, y: 1)
                     .offset(x: min(max(x - 11, 0), w - 22))

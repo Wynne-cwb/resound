@@ -15,6 +15,7 @@ struct SettingsWindow: View {
             ToastHost()
         }
         .environment(\.palette, pal)
+        .tint(pal.accentFill)   // system menus and controls: not the system blue
         .background(WindowConfigurator(isDark: app.isDark))
         .ignoresSafeArea()
     }
@@ -59,7 +60,7 @@ struct SettingsView: View {
             HStack {
                 Text(t.label).font(.system(size: 13.5, weight: on ? .semibold : .regular)).foregroundStyle(pal.text)
                 Spacer(minLength: 0)
-                if attn { Circle().fill(pal.warn).frame(width: 7, height: 7).accessibilityLabel("需要处理") }
+                if attn { Circle().fill(pal.accent).frame(width: 7, height: 7).accessibilityLabel("需要处理") }
             }
             .padding(.horizontal, 14).frame(height: 36)
             .background(on ? pal.accentSoft : .clear, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
@@ -431,7 +432,7 @@ struct SwitchToggle: View {
     var enabled = true
     var body: some View {
         ZStack(alignment: on ? .trailing : .leading) {
-            Capsule().fill(on ? pal.accent : pal.borderStrong).frame(width: 42, height: 25)
+            Capsule().fill(on ? pal.accent : pal.track).frame(width: 42, height: 25)
             Circle().fill(.white).frame(width: 21, height: 21).padding(2).shadow(color: .black.opacity(0.3), radius: 1, y: 1)
         }
         .frame(width: 42, height: 25)

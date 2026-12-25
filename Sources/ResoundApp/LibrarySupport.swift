@@ -85,7 +85,7 @@ func highlightMatches(in input: AttributedString, query: String, pal: Palette) -
     while let r = plain.range(of: q, options: .caseInsensitive, range: search) {
         if let lo = AttributedString.Index(r.lowerBound, within: attr),
            let hi = AttributedString.Index(r.upperBound, within: attr) {
-            attr[lo..<hi].backgroundColor = pal.warn.opacity(0.45)
+            attr[lo..<hi].backgroundColor = pal.highlight
             attr[lo..<hi].foregroundColor = pal.text
         }
         search = r.upperBound..<plain.endIndex
@@ -104,7 +104,7 @@ func highlightedTerms(_ s: String, query: String, pal: Palette) -> Text {
     for r in KeywordQuery.matchRanges(in: s, terms: KeywordQuery(query).words) {
         guard let lo = AttributedString.Index(r.lowerBound, within: attr),
               let hi = AttributedString.Index(r.upperBound, within: attr) else { continue }
-        attr[lo..<hi].backgroundColor = pal.warn.opacity(0.45)
+        attr[lo..<hi].backgroundColor = pal.highlight
         attr[lo..<hi].foregroundColor = pal.text
     }
     return Text(attr)

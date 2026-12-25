@@ -83,10 +83,9 @@ private struct CalendarCard: View {
     @ViewBuilder private var empty: some View {
         Text("没有关联的日程。").font(.system(size: 13)).foregroundStyle(pal.text2)
         if let choices = vm.calendarChoices, !choices.isEmpty {
-            Menu("选择日程…") {
+            MenuPill(pal: pal, title: "选择日程…") {
                 ForEach(choices, id: \.id) { e in Button("\(e.title)（\(Self.span(e))）") { vm.linkCalendar(e) } }
             }
-            .menuStyle(.button).fixedSize()
         } else {
             Button("查找日程…") { vm.loadCalendarChoices() }
                 .buttonStyle(.plain).font(.system(size: 13, weight: .semibold)).foregroundStyle(pal.accentText)
