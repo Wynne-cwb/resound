@@ -29,6 +29,8 @@ fail() { echo "❌ $*" >&2; exit 1; }
 # App 主进程（不含 resound-cli），包括从 build/ 直接打开的那种：它们用的是同一份数据。
 # -a：从 App 自己启动的脚本里也能找到它（pgrep 默认跳过祖先进程）。
 app_pids() { pgrep -a -f '/Resound[^/]*\.app/Contents/MacOS/Resound$' 2>/dev/null | awk '{print $1}' || true; }
+# 从安装目录启动的 MCP 进程（各个 agent 会话各有一个）。
+mcp_pids() { pgrep -a -f "^$DEST/Contents/MacOS/resound-cli mcp serve" 2>/dev/null | awk '{print $1}' || true; }
 field() { /usr/bin/plutil -extract "$1" raw -o - "$BUSY_FILE" 2>/dev/null || true; }
 
 # 空 = 可以退出；否则是不能退出的原因。App 开着却读不到它的状态时，按「可能在录音」处理。
@@ -90,10 +92,19 @@ echo "▶︎ 安装到 $DEST"
 STAGING="$DEST_DIR/.Resound.app.new"; PREVIOUS="$DEST_DIR/.Resound.app.old"
 rm -rf "$STAGING" "$PREVIOUS"
 ditto "$BUILT" "$STAGING"
+MCP_PIDS="$(mcp_pids)"
 if [ -e "$DEST" ]; then mv "$DEST" "$PREVIOUS"; fi
 if ! mv "$STAGING" "$DEST" || ! codesign --verify --strict "$DEST"; then
     if [ -e "$PREVIOUS" ]; then rm -rf "$DEST"; mv "$PREVIOUS" "$DEST"; fi
     fail "安装没成功，已换回原来的版本"
 fi
+# 旧版的 MCP 进程要在旧程序文件删掉之前结束：文件没了它再读一次录音库，macOS 会拒绝，
+# 而且同一个 agent 会话之后新起的 MCP 也会一起被拒。Claude Code 下次调用时会自动重连到新版。
+# 新装的程序这时可能已经被某个会话启动了，所以只结束装之前就在跑的那些。
+for pid in $MCP_PIDS; do kill "$pid" 2>/dev/null || true; done
+for _ in $(seq 15); do
+    left=0; for pid in $MCP_PIDS; do kill -0 "$pid" 2>/dev/null && left=1; done
+    [ "$left" = 0 ] && break; sleep 0.2
+done
 rm -rf "$PREVIOUS"
 if [ "$WAS_RUNNING" = 1 ]; then open "$DEST"; echo "✅ 已更新并重新打开 Resound"; else echo "✅ 已安装：$DEST"; fi

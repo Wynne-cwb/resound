@@ -32,18 +32,40 @@ public struct MCPServerRunner: Sendable {
         await server.withMethodHandler(ListTools.self) { _ in
             ListTools.Result(tools: MCPServerRunner.toolList)
         }
+        let activity = CallActivity()
+        let watch = ExecutableWatch()
         await server.withMethodHandler(CallTool.self) { params in
+            await activity.begin()
+            let result: CallTool.Result
             do {
+                // Before anything reads the vault: see ExecutableWatch for what a single read would break.
+                if watch?.isGone == true { throw MCPServerError.appUpdated }
                 let json = try await self.dispatch(name: params.name, args: params.arguments)
-                return CallTool.Result(content: [.text(json)], isError: false)
+                result = CallTool.Result(content: [.text(json)], isError: false)
             } catch {
-                return CallTool.Result(content: [.text("错误：\(error)")], isError: true)
+                result = CallTool.Result(content: [.text("错误：\(error)")], isError: true)
             }
+            await activity.end()
+            return result
         }
 
         let transport = StdioTransport()
         try await server.start(transport: transport)
+        if let watch {
+            Task.detached { await Self.exitWhenReplaced(watch, activity: activity) }
+        }
         await server.waitUntilCompleted()
+    }
+
+    /// Ends this process once the app was updated and no call is running; the client starts the new version.
+    private static func exitWhenReplaced(_ watch: ExecutableWatch, activity: CallActivity) async {
+        while true {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard watch.wasReplaced, await activity.isIdle(for: 2) else { continue }
+            // stderr only: stdout carries the protocol.
+            FileHandle.standardError.write(Data("Resound was updated; this MCP server exits so that the new version can start.\n".utf8))
+            exit(0)
+        }
     }
 
     /// 无头自检（`resound mcp selftest` 用）：列工具 + 跑 list/search + 打印安装命令，返回可读报告。
@@ -123,6 +145,9 @@ public struct MCPServerRunner: Sendable {
         guard let query = args["query"]?.stringValue, !query.trimmingCharacters(in: .whitespaces).isEmpty else {
             throw MCPServerError.badArgs("query 必填")
         }
+        // No vault configured is fine here (the index alone can answer); an unreadable one is not:
+        // calendar data and notes would silently be missing, and the attendee filter would drop everything.
+        if config.vaultPath?.isEmpty == false { _ = try vaultURL() }
         let topK = args["top_k"]?.intValue ?? 8
         var filters = Index.Filters()
         if let sp = args["speaker"]?.stringValue, !sp.isEmpty { filters.speakers = [sp] }
@@ -285,7 +310,23 @@ public struct MCPServerRunner: Sendable {
 
     private func vaultURL() throws -> URL {
         guard let v = config.vaultPath, !v.isEmpty else { throw MCPServerError.noVault }
-        return URL(fileURLWithPath: v)
+        let vault = URL(fileURLWithPath: v)
+        try Self.checkReadable(vault)
+        return vault
+    }
+
+    /// Listing a folder without permission looks the same as an empty one, so check it explicitly.
+    /// A readable vault that has no recordings yet is fine.
+    static func checkReadable(_ vault: URL) throws {
+        let fm = FileManager.default
+        do {
+            let names = try fm.contentsOfDirectory(atPath: vault.path)
+            if names.contains("recordings") {
+                _ = try fm.contentsOfDirectory(atPath: vault.appendingPathComponent("recordings").path)
+            }
+        } catch {
+            throw MCPServerError.vaultUnreadable(vault.path, (error as NSError).localizedDescription)
+        }
     }
 }
 
@@ -294,12 +335,19 @@ public enum MCPServerError: Error, CustomStringConvertible {
     case badArgs(String)
     case notFound(String)
     case noVault
+    case vaultUnreadable(String, String)
+    case appUpdated
     public var description: String {
         switch self {
         case .unknownTool(let n): return "未知工具：\(n)"
         case .badArgs(let m): return "参数错误：\(m)"
         case .notFound(let w): return "未找到：\(w)"
         case .noVault: return "未配置录音库（vault）路径"
+        case .vaultUnreadable(let path, let why):
+            return "读不到录音库 \(path)（\(why)）。这不代表没有录音。如果别的会话能读到，请重开当前会话"
+                + "（只重新连接 MCP 不够）；否则请检查这个文件夹还在不在，以及「系统设置 › 隐私与安全性 › 文件与文件夹」里的权限"
+        case .appUpdated:
+            return "Resound 刚更新，这个旧的 MCP 进程马上退出，这次没有查询。请过几秒再调用一次"
         }
     }
 }

@@ -1,4 +1,5 @@
 import XCTest
+import MCP
 @testable import ResoundCore
 
 /// 补充说明：存取、进摘要提示词、经 MCP 交给 agent。
@@ -112,5 +113,55 @@ final class RecordingNoteTests: XCTestCase {
 
     func testDocumentToolIsGone() {
         XCTAssertFalse(MCPServerRunner.toolList.contains { $0.name == "get_document" })
+    }
+
+    // MARK: MCP: unreadable vault, updated app
+
+    func testUnreadableVaultIsAnErrorNotAnEmptyList() async throws {
+        let (r, _) = try runner()
+        let recordings = root.appendingPathComponent("recordings").path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: recordings)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: recordings) }
+        for (tool, args) in [("list_recordings", [:]), ("get_recording", ["id": "r1"]), ("search_meetings", ["query": "x"])]
+            as [(String, [String: Value])] {
+            do {
+                _ = try await r.dispatch(name: tool, args: args)
+                XCTFail("\(tool) must fail")
+            } catch MCPServerError.vaultUnreadable(let path, _) {
+                XCTAssertEqual(path, root.path)
+            }
+        }
+    }
+
+    func testMissingVaultFailsButEmptyVaultIsFine() throws {
+        XCTAssertNoThrow(try MCPServerRunner.checkReadable(root))
+        XCTAssertThrowsError(try MCPServerRunner.checkReadable(root.appendingPathComponent("gone")))
+    }
+
+    func testExecutableWatchSeesReplacementButNotTheGapBefore() throws {
+        let exe = root.appendingPathComponent("tool"), next = root.appendingPathComponent("tool.new")
+        try Data("old".utf8).write(to: exe)
+        try Data("new".utf8).write(to: next)
+        let watch = try XCTUnwrap(ExecutableWatch(path: exe.path))
+        XCTAssertFalse(watch.wasReplaced)
+        XCTAssertFalse(watch.isGone)
+        try FileManager.default.moveItem(at: exe, to: root.appendingPathComponent("tool.old"))
+        XCTAssertFalse(watch.wasReplaced, "nothing to restart yet")
+        XCTAssertTrue(watch.isGone, "but the vault is off limits already")
+        try FileManager.default.moveItem(at: next, to: exe)
+        XCTAssertTrue(watch.wasReplaced)
+        XCTAssertTrue(watch.isGone)
+    }
+
+    func testServerWaitsForRunningCalls() async {
+        let a = CallActivity()
+        await a.begin()
+        var idle = await a.isIdle(for: 0)
+        XCTAssertFalse(idle)
+        await a.end()
+        idle = await a.isIdle(for: 60)
+        XCTAssertFalse(idle, "the reply may still be on its way")
+        idle = await a.isIdle(for: 0)
+        XCTAssertTrue(idle)
     }
 }
