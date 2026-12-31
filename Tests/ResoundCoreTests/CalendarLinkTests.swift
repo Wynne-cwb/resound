@@ -234,4 +234,30 @@ final class CalendarLinkTests: XCTestCase {
                                       altTitles: ["1-1-meeting-with-yi-xuan"])
         XCTAssertEqual(m, .linked(yixuan, method: "time"))
     }
+
+    // MARK: Browsers checked for meetings
+
+    func testDefaultBrowserIsCheckedFirstAndOthersOnlyOnRequest() {
+        let ego = DefaultBrowser(bundleID: "com.citrolabs.ego.lite", name: "ego lite", isScriptable: true)
+        XCTAssertEqual(MeetWatcher.bundleIDsToCheck(default: ego, includeOthers: false), ["com.citrolabs.ego.lite"])
+        let all = MeetWatcher.bundleIDsToCheck(default: ego, includeOthers: true)
+        XCTAssertEqual(all.first, "com.citrolabs.ego.lite")
+        XCTAssertTrue(all.contains("com.google.Chrome"))
+        XCTAssertEqual(Set(all).count, all.count)
+    }
+
+    func testUnreadableDefaultBrowserStillChecksOthers() {
+        let firefox = DefaultBrowser(bundleID: "org.mozilla.firefox", name: "Firefox", isScriptable: false)
+        XCTAssertEqual(MeetWatcher.bundleIDsToCheck(default: firefox, includeOthers: false), [])
+        let all = MeetWatcher.bundleIDsToCheck(default: firefox, includeOthers: true)
+        XCTAssertTrue(all.contains("com.google.Chrome"))
+        XCTAssertFalse(all.contains("org.mozilla.firefox"))
+    }
+
+    func testScriptableBrowsers() {
+        XCTAssertTrue(DefaultBrowser.isScriptable(bundleID: "com.citrolabs.ego.lite", info: [:]))
+        XCTAssertTrue(DefaultBrowser.isScriptable(bundleID: "com.google.chrome", info: [:]))
+        XCTAssertTrue(DefaultBrowser.isScriptable(bundleID: "dev.new.fork", info: ["OSAScriptingDefinition": "scripting.sdef"]))
+        XCTAssertFalse(DefaultBrowser.isScriptable(bundleID: "org.mozilla.firefox", info: [:]))
+    }
 }

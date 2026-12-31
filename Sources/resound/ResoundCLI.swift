@@ -1302,10 +1302,10 @@ struct Transcribe: AsyncParsableCommand {
     }
 }
 
-/// resound watch-meet —— 监听 Chrome 开 Google Meet（轮询 URL + 麦克风占用），命中打印（App 里改弹窗）
+/// resound watch-meet —— 监听浏览器开 Google Meet（轮询 URL + 麦克风占用），命中打印（App 里改弹窗）
 struct WatchMeet: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "watch-meet",
-        abstract: "监听 Chrome 是否在开 Google Meet，检测到则提示（需自动化权限控制 Chrome）")
+        abstract: "监听浏览器是否在开 Google Meet，检测到则提示（需自动化权限控制浏览器）")
 
     @Option(name: .long, help: "轮询间隔秒（默认 4）")
     var interval: Double = 4
@@ -1315,7 +1315,7 @@ struct WatchMeet: AsyncParsableCommand {
 
     func run() async throws {
         let watcher = MeetWatcher()
-        print("👀 监听 Google Meet…（首次会请求「控制 Google Chrome」权限）  按 Enter 停止")
+        print("👀 监听 Google Meet…（每个浏览器首次会请求「控制」权限）  按 Enter 停止")
         let task = Task {
             await watcher.watch(intervalSec: interval, requireMic: requireMic) { ev in
                 switch ev {

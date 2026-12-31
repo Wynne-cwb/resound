@@ -27,7 +27,7 @@ final class RecordingController: ObservableObject {
     }
     @Published var watching = false
     @Published var recSeconds = 0
-    @Published var meetingTitle: String? // 检测到的会议名（取自 Chrome 标签标题），用作录音标题
+    @Published var meetingTitle: String? // 检测到的会议名（取自浏览器标签标题），用作录音标题
     /// 检测到的 Meet 会议码：入库后用它精确关联日历日程（见 CalendarLink.swift）。
     private var meetCode: String?
     @Published var promptStop = false     // 会议结束、未开自动停录时：弹「停止录音？」一键弹窗（录音仍在继续）

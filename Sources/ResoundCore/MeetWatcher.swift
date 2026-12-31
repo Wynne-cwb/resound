@@ -4,41 +4,53 @@ import CoreAudio
 import ScriptingBridge
 import CObjCSafe
 
-/// 系统默认浏览器（会议检测的目标）。团队成员不都用 Chrome，检测跟着默认浏览器走。
-/// Chromium 系（Chrome/Edge/Brave/Vivaldi/Arc）与 Safari 的 AppleScript 方言略有差异；
-/// Firefox 等不开放 AppleScript 读标签 → `.unsupported`（会议检测不可用，手动录音不受影响）。
-public struct DefaultBrowser: Sendable {
-    public enum Kind: Sendable { case chromium, safari, unsupported }
+/// A browser whose tabs can be read for meeting detection.
+/// Firefox and other browsers without a scripting interface are not `isScriptable`: detection is
+/// unavailable there, manual recording still works.
+public struct DefaultBrowser: Sendable, Equatable {
     public let bundleID: String
-    public let name: String      // 展示名（权限卡/设置页用）
-    public let kind: Kind
+    public let name: String      // display name (permission card / settings page)
+    public let isScriptable: Bool
+
+    /// Browsers known to expose windows → tabs → URL to scripting, release channels included.
+    /// Exact ids, not prefixes: Chrome web-app shims are `com.google.Chrome.app.<id>`, and asking them
+    /// would raise a pointless Automation prompt for each one.
+    static let knownBundleIDs: [String] = [
+        "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev", "com.google.Chrome.canary",
+        "com.citrolabs.ego.lite",
+        "com.apple.Safari",
+        "com.microsoft.edgemac", "com.microsoft.edgemac.Beta", "com.microsoft.edgemac.Dev", "com.microsoft.edgemac.Canary",
+        "com.brave.Browser", "com.brave.Browser.beta", "com.brave.Browser.nightly",
+        "company.thebrowser.Browser",   // Arc
+        "company.thebrowser.dia",
+        "com.vivaldi.Vivaldi", "org.chromium.Chromium",
+    ]
 
     /// 以「https 链接默认由谁打开」为准；探测不到时回退 Chrome（老行为）。
     public static func detect() -> DefaultBrowser {
-        let fallback = DefaultBrowser(bundleID: "com.google.Chrome", name: "Google Chrome", kind: .chromium)
+        let fallback = DefaultBrowser(bundleID: "com.google.Chrome", name: "Google Chrome", isScriptable: true)
         guard let appURL = NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://meet.google.com")!),
               let bundle = Bundle(url: appURL), let id = bundle.bundleIdentifier else { return fallback }
         let name = (bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
             ?? (bundle.object(forInfoDictionaryKey: "CFBundleName") as? String)
             ?? appURL.deletingPathExtension().lastPathComponent
-        let lower = id.lowercased()
-        let chromiumPrefixes = ["com.google.chrome", "com.microsoft.edgemac", "com.brave.browser",
-                                "com.vivaldi.vivaldi", "org.chromium.chromium",
-                                "company.thebrowser.browser",   // Arc
-                                "company.thebrowser.dia"]       // Dia（2026-11-01 实测支持 Chrome AppleScript 方言）
-        if chromiumPrefixes.contains(where: { lower.hasPrefix($0) }) {
-            return DefaultBrowser(bundleID: id, name: name, kind: .chromium)
-        }
-        if lower == "com.apple.safari" {
-            return DefaultBrowser(bundleID: id, name: name, kind: .safari)
-        }
-        return DefaultBrowser(bundleID: id, name: name, kind: .unsupported)
+        return DefaultBrowser(bundleID: id, name: name,
+                              isScriptable: isScriptable(bundleID: id, info: bundle.infoDictionary ?? [:]))
+    }
+
+    /// An unknown browser counts when it ships a scripting dictionary, so a new Chromium fork works
+    /// without being added to the list. `browserTabs(of:)` checks every key before reading it.
+    static func isScriptable(bundleID: String, info: [String: Any]) -> Bool {
+        knownBundleIDs.contains { $0.caseInsensitiveCompare(bundleID) == .orderedSame }
+            || info["OSAScriptingDefinition"] != nil
     }
 }
 
-/// Google Meet 检测：轮询默认浏览器标签 URL(找会议室链接) + 麦克风占用确认在通话。
+/// Google Meet 检测：轮询浏览器标签 URL(找会议室链接) + 麦克风占用确认在通话。
+/// The default browser is always checked; other known browsers are checked too while the mic is in use,
+/// because people do not always hold meetings in their default browser.
 /// 不需浏览器扩展，只需自动化权限(首次弹 TCC：Resound 想控制 <浏览器>)。
-/// Tabs are read via ScriptingBridge, per browser instance by pid (see `browserTabs()`).
+/// Tabs are read via ScriptingBridge, per browser instance by pid (see `browserTabs(of:)`).
 public final class MeetWatcher: @unchecked Sendable {
 
     public enum Event {
@@ -54,9 +66,22 @@ public final class MeetWatcher: @unchecked Sendable {
 
     /// 返回当前打开的某个 Meet 会议室的 (URL, 会议名)。会议名取自浏览器标签标题
     /// (日历预订的会议标题通常会出现在标签页标题里)；无会议/浏览器不支持返回 nil。
-    public func browserMeeting() -> (url: String, title: String?)? {
-        guard browser.kind != .unsupported else { return nil }
-        return Self.firstMeeting(in: browserTabs())
+    /// - includeOthers: also ask the other known browsers that are running. macOS asks for Automation
+    ///   permission once per browser, so callers pass false until something is using the mic.
+    public func browserMeeting(includeOthers: Bool = true) -> (url: String, title: String?)? {
+        for id in Self.bundleIDsToCheck(default: browser, includeOthers: includeOthers) {
+            if let hit = Self.firstMeeting(in: browserTabs(of: id)) { return hit }
+        }
+        return nil
+    }
+
+    /// The default browser first (when it can be read), then the other known ones.
+    static func bundleIDsToCheck(default browser: DefaultBrowser, includeOthers: Bool) -> [String] {
+        let first = browser.isScriptable ? [browser.bundleID] : []
+        guard includeOthers else { return first }
+        return first + DefaultBrowser.knownBundleIDs.filter {
+            $0.caseInsensitiveCompare(browser.bundleID) != .orderedSame
+        }
     }
 
     /// Picks the first meeting-room tab from a list of (URL, title) pairs.
@@ -65,7 +90,7 @@ public final class MeetWatcher: @unchecked Sendable {
         return (hit.url, cleanMeetingTitle(hit.title))
     }
 
-    /// All tabs (URL, title) across **every running instance** of the default browser.
+    /// All tabs (URL, title) across **every running instance** of one browser; empty when it is not running.
     ///
     /// Do not use AppleScript `tell application id "<bundle id>"`: several instances can share one
     /// bundle id (e.g. a scraper/automation Chrome started with `--user-data-dir`), and `application id`
@@ -73,11 +98,9 @@ public final class MeetWatcher: @unchecked Sendable {
     /// Chrome actually hosting the meeting is never asked, so the whole meeting goes undetected
     /// silently. ScriptingBridge addresses each instance by pid instead, and only targets processes
     /// that are already running, so it never launches the browser.
-    func browserTabs() -> [(url: String, title: String)] {
-        // Safari calls the tab title property `name`; Chromium browsers call it `title`.
-        let titleKey = browser.kind == .safari ? "name" : "title"
+    func browserTabs(of bundleID: String) -> [(url: String, title: String)] {
         var out: [(url: String, title: String)] = []
-        for instance in NSRunningApplication.runningApplications(withBundleIdentifier: browser.bundleID)
+        for instance in NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
         where !instance.isTerminated {
             guard let app = SBApplication(processIdentifier: instance.processIdentifier) else { continue }
             app.timeout = 300   // ticks (1/60s) = 5s; a hung instance must not stall the poll loop
@@ -94,12 +117,14 @@ public final class MeetWatcher: @unchecked Sendable {
                     guard window.responds(to: NSSelectorFromString("tabs")),
                           let tabs = window.value(forKey: "tabs") as? SBElementArray,
                           let first = tabs.firstObject as? SBObject,
-                          first.responds(to: NSSelectorFromString("URL")),
-                          first.responds(to: NSSelectorFromString(titleKey)) else { continue }
+                          first.responds(to: NSSelectorFromString("URL")) else { continue }
+                    // Chrome calls the tab title `title`; Safari and ego lite call it `name`. A missing
+                    // title only costs the meeting name, so it must not hide the meeting itself.
+                    let titleKey = ["title", "name"].first { first.responds(to: NSSelectorFromString($0)) }
                     // Bulk getters: one Apple event per property per window instead of one per tab.
                     // URL/title can be missing value (about:blank etc.) → NSNull → empty string.
                     let urls = (tabs.value(forKey: "URL") as? [Any]) ?? []
-                    let titles = (tabs.value(forKey: titleKey) as? [Any]) ?? []
+                    let titles = titleKey.flatMap { tabs.value(forKey: $0) as? [Any] } ?? []
                     for (i, u) in urls.enumerated() {
                         let title = i < titles.count ? (titles[i] as? String ?? "") : ""
                         found.append((u as? String ?? "", title))
@@ -172,8 +197,9 @@ public final class MeetWatcher: @unchecked Sendable {
         var inMeeting = false
         var inactiveStreak = 0
         while !Task.isCancelled {
-            let meeting = browserMeeting()
-            let active = (meeting != nil) && (!requireMic || micInUse())
+            let micReady = !requireMic || micInUse()
+            let meeting = browserMeeting(includeOthers: micReady)
+            let active = meeting != nil && micReady
             if active {
                 inactiveStreak = 0
                 if !inMeeting {

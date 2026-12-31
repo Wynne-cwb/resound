@@ -2063,3 +2063,14 @@ Claude design 重做了「侧栏折叠按钮 / Library 文件夹 / Ask 历史」
 - 输入框占位文字全部用 `PlainField`；系统弹出按钮跟着主题色走会变成白字白底，用自己画的 `MenuPill`。
 **以后看界面截图要用激活窗口的样子**：未激活的窗口玻璃偏灰，会盖住对比度问题。
 **验证**：按激活窗口的样子离屏截图看过深浅两套；编译 + 129 项单测（2 项跳过）。
+
+## 会议检测支持 ego lite，并且不再只看默认浏览器（2026-12-31）
+**现象**（用户反馈）：在 ego lite 里开会没有检测到，换回 Chrome 才行。
+**根因**（两层）：① `com.citrolabs.ego.lite` 不在支持名单里，被当成不支持的浏览器；② ego lite 的标签标题字段是 `name`（`title` 只是同义词，ScriptingBridge 不认），原来的代码读不到 `title` 就跳过整个窗口，所以只加名单仍然检测不到，而且没有任何提示。
+另外检测只看系统默认浏览器：默认是 ego lite 时，在 Chrome 里开会也会漏掉。
+**对策**（[MeetWatcher](../Sources/ResoundCore/MeetWatcher.swift)）
+- 名单加 ego lite；标题先找 `title` 再找 `name`，都没有也照样认会议，只是没有会议名。
+- 默认浏览器一直查；麦克风被占用时再查其他正在运行的已知浏览器。这样平时不会因为开着别的浏览器就弹自动化授权。
+- 名单外的默认浏览器，只要自带脚本字典（`OSAScriptingDefinition`）就试着读，新的 Chromium 分支不用再改代码。
+- 名单用完整 bundle id，不用前缀：Chrome 网页应用的 id 是 `com.google.Chrome.app.*`，按前缀会给每个网页应用都弹一次授权。
+**验证**：132 项单测（2 项按环境跳过）；用网址形状相同的本地测试页，`watch-meet` 在 ego lite 和 Chrome 里都认出来，会议名正确，关掉页面后不再报。**没验**：ego lite 里的真实会议，以及 App 对 ego lite 的首次授权弹窗。

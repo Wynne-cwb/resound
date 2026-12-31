@@ -192,7 +192,7 @@ final class SettingsModel: ObservableObject {
         permRows = [
             PermRow(label: "麦克风", desc: "录制会议中你自己的声音。", granted: mic),
             PermRow(label: "屏幕录制", desc: "采集屏幕中其他参会者的声音。", granted: screen),
-            PermRow(label: "自动化 · \(DefaultBrowser.detect().name)", desc: "检测浏览器中开始的 Google Meet 会议。", granted: true),
+            PermRow(label: "自动化 · \(DefaultBrowser.detect().name)", desc: "检测浏览器中开始的 Google Meet 会议。换用别的浏览器开会时，系统会再询问一次。", granted: true),
             PermRow(label: "日历", desc: "把会议录音关联到日程（标题、参会人、议程链接）。可选。", granted: SystemCalendar.isAuthorized),
         ]
         // Calendar is optional: a missing grant must not raise the "needs attention" badge.
