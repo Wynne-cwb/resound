@@ -260,4 +260,41 @@ final class CalendarLinkTests: XCTestCase {
         XCTAssertTrue(DefaultBrowser.isScriptable(bundleID: "dev.new.fork", info: ["OSAScriptingDefinition": "scripting.sdef"]))
         XCTAssertFalse(DefaultBrowser.isScriptable(bundleID: "org.mozilla.firefox", info: [:]))
     }
+
+    func testAutomationStatusMapping() {
+        XCTAssertEqual(AutomationAccess.status(for: 0), .granted)
+        XCTAssertEqual(AutomationAccess.status(for: -1744), .needsConsent)
+        XCTAssertEqual(AutomationAccess.status(for: -1743), .unavailable)   // the user said no
+        XCTAssertEqual(AutomationAccess.status(for: -600), .unavailable)    // the browser quit
+    }
+
+    /// An unanswered prompt must neither block the poll loop nor be asked again.
+    func testAutomationCheckDoesNotBlockOnOpenPrompt() {
+        let release = DispatchSemaphore(value: 0)
+        let calls = Counter()
+        let blocked: (pid_t, Bool) -> OSStatus = { _, _ in calls.add(); release.wait(); return 0 }
+        let start = Date()
+        XCTAssertFalse(AutomationAccess.isGranted(pid: 1, bundleID: "test.blocked", maxWait: 0.1, check: blocked))
+        XCTAssertFalse(AutomationAccess.isGranted(pid: 1, bundleID: "test.blocked", maxWait: 0.1, check: blocked))
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1.5)
+        XCTAssertEqual(calls.value, 1)
+        // Another browser is still readable meanwhile.
+        XCTAssertTrue(AutomationAccess.isGranted(pid: 2, bundleID: "test.other", check: { _, _ in 0 }))
+        // Once the prompt is answered, the browser becomes readable.
+        release.signal()
+        let deadline = Date().addingTimeInterval(3)
+        var granted = false
+        while !granted, Date() < deadline {
+            granted = AutomationAccess.isGranted(pid: 1, bundleID: "test.blocked", check: { _, _ in 0 })
+            if !granted { usleep(20_000) }
+        }
+        XCTAssertTrue(granted)
+    }
+
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var n = 0
+        var value: Int { lock.withLock { n } }
+        func add() { lock.withLock { n += 1 } }
+    }
 }

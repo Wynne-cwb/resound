@@ -46,6 +46,64 @@ public struct DefaultBrowser: Sendable, Equatable {
     }
 }
 
+/// Automation permission (System Settings › Privacy & Security › Automation) for one target app.
+///
+/// Reading a browser that has not been approved yet makes macOS show its prompt, but the prompt closes
+/// as soon as the Apple Event times out. With the 5 s timeout below it flashed on every poll and could
+/// hardly be answered (seen with ego lite, 2026-12-31). So the permission is asked for separately, on
+/// its own thread, where the prompt stays until it is answered; the poll loop skips that browser meanwhile.
+enum AutomationAccess {
+    enum Status: Equatable { case granted, needsConsent, unavailable }
+
+    static func status(for code: OSStatus) -> Status {
+        switch code {
+        case noErr: return .granted
+        case OSStatus(errAEEventWouldRequireUserConsent): return .needsConsent
+        default: return .unavailable   // denied by the user, or the app is gone
+        }
+    }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var asking: Set<String> = []
+
+    /// True when the app may be read now. If consent is missing, asks the user, one prompt per app at a time.
+    ///
+    /// Even the non-asking check runs on its own thread with a bounded wait: while any Automation prompt
+    /// for the target is open, the target handles no other Apple Event and that check blocks as well.
+    /// Without the bound, an unanswered prompt for one browser stopped detection in all of them.
+    static func isGranted(pid: pid_t, bundleID: String, maxWait: TimeInterval = 2,
+                          check: @escaping (_ pid: pid_t, _ ask: Bool) -> OSStatus = determine) -> Bool {
+        guard lock.withLock({ asking.insert(bundleID).inserted }) else { return false }
+        let done = DispatchSemaphore(value: 0)
+        let result = Box(OSStatus(errAEEventWouldRequireUserConsent))
+        Thread.detachNewThread {
+            result.value = check(pid, false)
+            let mustAsk = status(for: result.value) == .needsConsent
+            if !mustAsk { _ = lock.withLock { asking.remove(bundleID) } }
+            done.signal()
+            guard mustAsk else { return }
+            _ = check(pid, true)   // blocks until the user answers
+            _ = lock.withLock { asking.remove(bundleID) }
+        }
+        // Read `result` only after the signal: on a timeout the thread may still be writing it.
+        return done.wait(timeout: .now() + maxWait) == .success && status(for: result.value) == .granted
+    }
+
+    private final class Box: @unchecked Sendable {
+        var value: OSStatus
+        init(_ value: OSStatus) { self.value = value }
+    }
+
+    static func determine(pid: pid_t, ask: Bool) -> OSStatus {
+        let target = NSAppleEventDescriptor(processIdentifier: pid)
+        // `aeDesc` points into `target`, which must outlive the call.
+        return withExtendedLifetime(target) {
+            guard let desc = target.aeDesc else { return OSStatus(procNotFound) }
+            return AEDeterminePermissionToAutomateTarget(desc, typeWildCard, typeWildCard, ask)
+        }
+    }
+}
+
 /// Google Meet 检测：轮询浏览器标签 URL(找会议室链接) + 麦克风占用确认在通话。
 /// The default browser is always checked; other known browsers are checked too while the mic is in use,
 /// because people do not always hold meetings in their default browser.
@@ -102,7 +160,8 @@ public final class MeetWatcher: @unchecked Sendable {
         var out: [(url: String, title: String)] = []
         for instance in NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
         where !instance.isTerminated {
-            guard let app = SBApplication(processIdentifier: instance.processIdentifier) else { continue }
+            guard AutomationAccess.isGranted(pid: instance.processIdentifier, bundleID: bundleID),
+                  let app = SBApplication(processIdentifier: instance.processIdentifier) else { continue }
             app.timeout = 300   // ticks (1/60s) = 5s; a hung instance must not stall the poll loop
             // ScriptingBridge raises ObjC exceptions that Swift cannot catch, and they abort the app.
             // responds(to:) below covers keys missing from the scripting dictionary, but not the

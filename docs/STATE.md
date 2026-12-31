@@ -1,7 +1,7 @@
 # 当前状态 (STATE)
 
 > "现在的快照"。过时就改。细节/历史查 [DECISIONS.md](DECISIONS.md)。
-> 最近更新：2026-12-31（**会议检测支持 ego lite，且不再只看默认浏览器**：编译 + 单测 + 本地测试页在 ego lite / Chrome 里都检测到。已装到 /Applications、已合 main 并推送。**下一步**：允许 Resound 控制 ego lite，用一场真实会议确认。细节见 DECISIONS 2026-12-31）
+> 最近更新：2026-12-31（**会议检测支持 ego lite，且不再只看默认浏览器**：编译 + 单测 + 本地测试页在 ego lite / Chrome 里都检测到。授权弹窗不再 5 秒就消失。已装到 /Applications、已合 main 并推送。**下一步**：允许 Resound 控制 ego lite，用一场真实会议确认。细节见 DECISIONS 2026-12-31）
 > 最近更新：2026-12-25（**浅色主题对比度整体修过一遍**：选中状态、玻璃控件、开关、进度条、小字和输入框提示；编译 + 单测 + 激活窗口样子的截图通过，已装到 /Applications、已合 main 并推送。细节见 DECISIONS 2026-12-25 第三条）
 > 最近更新：2026-12-25（**Liquid Glass 改版已实施，已装到 /Applications，用户试用没问题，已合 main 并推送**：新的侧栏 / 会议页 / 设置窗口 / 录音浮窗；去掉 Ask Resound、Documents、「向本场提问」和外部 MCP 接入，旧数据都保留；会议页右侧加日历和「补充说明」（`note.md`），摘要和 agent 都会读。界面卡顿已修，数字见 DECISIONS。**没验**：真实录音时的浮窗。**下一步**：下一场真实会议验收浮窗。回退用主仓库 `build/install/Resound.app`（12-24 的包）。细节见 DECISIONS 2026-12-25 第二条）
 > 最近更新：2026-12-24（**修词表误替换**：英文变体只换完整单词；恢复了 26 场被「org = O」改坏的转录、摘要和索引。细节见 DECISIONS 2026-12-24）
